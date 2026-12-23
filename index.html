@@ -574,9 +574,10 @@ try { localStorage.removeItem('tc:code'); localStorage.removeItem('tc:dashcache'
 /* Same checkpoints as the recording app (record.html SECTIONS) */
 const SECTIONS = [
   { tag: 'Body', short: 'รถ', th: 'รถจับไก่', items: [['exterior', 'ความสะอาดตัวรถ'], ['tail_front', 'ไฟท้ายรถ ด้านหน้า'], ['tail_rear', 'ไฟท้ายรถ ด้านหลัง'], ['side_lights', 'ไฟข้างรถ'], ['mudguards', 'บังโคลนล้อรถ'], ['rope_hooks', 'ที่เกี่ยวเชือก']] },
-  { tag: 'Module', short: 'โมดูล', th: 'โมดูลจับไก่', items: [['under_frame', 'ใต้โครงเหล็ก'], ['around', 'โมดูล']] },
-  { tag: 'Crates', short: 'กล่อง', th: 'กล่องจับไก่', items: [['out_l', 'รอบกล่อง ด้านซ้าย'], ['in_l', 'ด้านในกล่อง ด้านซ้าย'], ['out_r', 'รอบกล่อง ด้านขวา'], ['in_r', 'ด้านในกล่อง ด้านขวา']] },
+  { tag: 'Module', short: 'โมดูล', th: 'โมดูลจับไก่', items: [['under_frame', 'ใต้โมดูล'], ['around', 'โมดูล']] },
+  { tag: 'Crates', short: 'กล่อง', th: 'กล่องจับไก่', items: [['all', 'กล่องจับไก่']] },
 ];
+const CRATE_COLS = ['out_l', 'in_l', 'out_r', 'in_r'];
 const CPS = SECTIONS.flatMap(s => s.items.map(([id, th]) => ({ key: `${s.tag}_${id}`, sec: s.tag, secTh: s.short, th, short: th.replace(' ด้านขวา', ' ขวา').replace(' ด้านซ้าย', ' ซ้าย') })));
 const FIND_TH = { feather: 'ขนไก่', manure: 'ขี้ไก่', litter: 'แกลบเก่า', other: 'อื่นๆ' };
 const INSPECTORS = { vet: 'สัตวแพทย์', staff: 'เจ้าหน้าที่ฟาร์ม' };
@@ -626,6 +627,8 @@ function norm(d) {
   const items = {}; CPS.forEach(c => { items[c.key] = st(d[c.key]); });
   // module edges + all around are one point now: older rows count as dirty when either was dirty
   const me = st(d.Module_edges); if (me === 'dirty' || !items.Module_around) items.Module_around = me;
+  // crates are one point; the List still has four columns (new rows carry the same value in each)
+  const cr = CRATE_COLS.map(c => st(d['Crates_' + c])); items.Crates_all = items.Crates_all || (cr.includes('dirty') ? 'dirty' : cr.includes('clean') ? 'clean' : null);
   // body cleanliness: an older Apps Script passes the new List column on as an extra one
   const x = d._x ? Object.assign({}, d._x) : null;
   if (x) Object.keys(x).forEach(k => { if (/body_?exterior|ความสะอาดตัวรถ/i.test(k)) { items.Body_exterior = items.Body_exterior || st(x[k]); delete x[k]; } });
@@ -662,7 +665,8 @@ function deviceRecords() {
         d[`${s.tag}_${id}`] = it.status === 'dirty' ? 'สกปรก' : it.status === 'clean' ? 'สะอาด' : '-';
         if (it.status === 'dirty' && it.findings && it.findings.length) d.F[th] = it.findings.map(f => (FIND_TH[f] || f) + (f === 'other' && String(it.other || '').trim() ? ` (${it.other.trim()})` : ''));
       });
-      const eg = s.tag === 'Module' && (sr.items || {}).edges; if (eg) d.Module_edges = eg.status === 'dirty' ? 'สกปรก' : eg.status === 'clean' ? 'สะอาด' : '-';   // saved before the two points became one
+      const eg = s.tag === 'Module' && (sr.items || {}).edges; if (eg) d.Module_edges = eg.status === 'dirty' ? 'สกปรก' : eg.status === 'clean' ? 'สะอาด' : '-';   // saved before the points were merged
+      if (s.tag === 'Crates') CRATE_COLS.forEach(c => { const o = (sr.items || {})[c]; if (o && o.status) { d['Crates_' + c] = o.status === 'dirty' ? 'สกปรก' : 'สะอาด'; if (o.findings && o.findings.length) d.F['กล่องจับไก่'] = [...new Set([...(d.F['กล่องจับไก่'] || []), ...o.findings.map(f => FIND_TH[f] || f)])]; } });
     });
     d.OverallResult = r.overall === 'dirty' ? 'ไม่ผ่าน' : r.overall === 'clean' ? 'ผ่าน' : '-';
     return d;
@@ -673,7 +677,7 @@ function sampleRecords() {
   let s = 20261021; const rnd = () => (s = (s * 1103515245 + 12345) % 2147483648) / 2147483648;
   const farms = ['ท่าคล้อ', 'จำปาหอม', 'สวนหอม 1', 'กรอกสมบูรณ์'];
   const carriers = ['สุระชัยบรรทุกสัตว์ปีก (โชคชัย)', 'บริษัทขนส่ง B (ตัวอย่าง)', 'บริษัทขนส่ง C (ตัวอย่าง)'];
-  const risk = { Crates_in_r: .11, Crates_in_l: .09, Body_mudguards: .07, Crates_out_r: .06, Module_under_frame: .05, Crates_out_l: .04, Body_rope_hooks: .03, Body_exterior: .06, Module_around: .02 };
+  const risk = { Crates_all: .13, Body_mudguards: .07, Module_under_frame: .05, Body_rope_hooks: .03, Body_exterior: .06, Module_around: .02 };
   const out = [], today = new Date();
   for (let w = 11; w >= 0; w--) {
     farms.forEach((farm, fi) => {
@@ -1167,7 +1171,7 @@ const Dash = {
     const by = {}; S.cps.forEach(c => { by[c.key] = c; });
     const col = p => p >= 8 ? '#EF4444' : p >= 4 ? '#F59E0B' : p > 0 ? '#FCD34D' : '#10B981';
     // side view of a chicken-catching truck: crate module on a steel frame, cab on the right
-    const HS = [['Body_exterior', 299, 128], ['Module_around', 262, 52], ['Crates_out_l', 58, 81], ['Crates_in_l', 108, 81], ['Crates_out_r', 168, 81], ['Crates_in_r', 218, 81],
+    const HS = [['Body_exterior', 299, 128], ['Module_around', 262, 52], ['Crates_all', 142, 81],
       ['Module_under_frame', 192, 146], ['Body_rope_hooks', 244, 134], ['Body_side_lights', 154, 152], ['Body_mudguards', 100, 142], ['Body_tail_rear', 16, 144], ['Body_tail_front', 372, 140]];
     const sel = this.hotKey && by[this.hotKey] ? this.hotKey : (S.cps[0] && S.cps[0].dirty ? S.cps[0].key : HS[0][0]);
     let crates = '';
@@ -1222,7 +1226,7 @@ const Dash = {
     const can3d = !T3D.failed && T3D.supported(), use3d = can3d && this.tm !== '2d';
     this._t3d = use3d ? { by, sel } : null;
     const sw = can3d ? `<div class="tmsw" role="group" aria-label="รูปแบบแผนที่"><button type="button" data-tm="3d" class="${use3d ? 'on' : ''}" aria-pressed="${use3d}">3D</button><button type="button" data-tm="2d" class="${use3d ? '' : 'on'}" aria-pressed="${!use3d}">2D</button></div>` : '';
-    const map = use3d ? '<div class="t3d-host" id="t3d-host"></div>' : `<svg class="truckmap" viewBox="0 0 396 190" role="img" aria-label="แผนภาพรถจับไก่ แสดงจุดตรวจ 12 จุด">${truck}${hs}</svg>`;
+    const map = use3d ? '<div class="t3d-host" id="t3d-host"></div>' : `<svg class="truckmap" viewBox="0 0 396 190" role="img" aria-label="แผนภาพรถจับไก่ แสดงจุดตรวจ ${CPS.length} จุด">${truck}${hs}</svg>`;
     return `<section class="card" style="padding:14px"><div class="bh tmh"><h2>แผนที่จุดเสี่ยงบนตัวรถ</h2>${sw}<span>${use3d ? 'ลากเพื่อหมุนรถ · ' : ''}แตะจุดเพื่อดูรายละเอียด · ตัวเลข = จำนวนคัน</span></div>
       ${map}${info}
       <div class="scale"><i style="background:#10B981"></i>สะอาด<i style="background:#FCD34D;margin-left:6px"></i>&lt;4%<i style="background:#F59E0B;margin-left:6px"></i>4–8%<i style="background:#EF4444;margin-left:6px"></i>≥8%</div></section>`;
@@ -1424,7 +1428,7 @@ function loadThree() {
   }));
 }
 // Same coordinates as the recording app's truck: +x towards the cab, z < 0 = left side of the truck.
-// side: 'both' = point exists on both sides (marker follows the side you are looking at), 'L'/'R' fixed side, 'rear'
+// side: 'both' = point exists on both sides (marker follows the side you are looking at), 'rear'
 const T3D_PTS = {
   Body_exterior: { p: [3.95, 1.5, 1.18], side: 'both' },
   Body_tail_front: { p: [2.92, .74, 1.2], side: 'both' },
@@ -1434,10 +1438,7 @@ const T3D_PTS = {
   Body_rope_hooks: { p: [.4, .98, 1.32], side: 'both' },
   Module_under_frame: { p: [1.7, 1.15, 1.28], side: 'both' },
   Module_around: { p: [2.72, 2.75, 1.24], side: 'both' },
-  Crates_out_l: { p: [-3.65, 2.8, -1.3], side: 'L' },
-  Crates_in_l: { p: [-.3, 2.8, -1.3], side: 'L' },
-  Crates_out_r: { p: [-3.65, 2.8, 1.3], side: 'R' },
-  Crates_in_r: { p: [-.3, 2.8, 1.3], side: 'R' },
+  Crates_all: { p: [-1.4, 2.8, 1.3], side: 'both' },
 };
 const T3D_VIEWS = [['ด้านซ้าย', Math.PI - .32], ['ด้านหลัง', -2.25], ['ด้านขวา', .32]];
 const T3D = {
@@ -1587,11 +1588,11 @@ const T3D = {
     cg.fillStyle = '#aeb6c2'; cg.fillRect(0, 0, 3, 48); cg.fillRect(125, 0, 3, 48); cg.fillRect(0, 46, 128, 2);
     const ct = new T.CanvasTexture(cv); ct.encoding = T.sRGBEncoding; ct.anisotropy = 4;
     const cm = new T.MeshStandardMaterial({ map: ct, roughness: .55 });
-    const crates = this.crates = new T.InstancedMesh(new T.BoxGeometry(.95, .29, .57), cm, 7 * rows * 4); this.crateInfo = [];
+    const crates = this.crates = new T.InstancedMesh(new T.BoxGeometry(.95, .29, .57), cm, 7 * rows * 4); this.crateCount = 7 * rows * 4;
     let i = 0;
     for (let c = 0; c < 7; c++) for (let j = 0; j < rows; j++) for (let k = 0; k < 4; k++) {
       d.position.set(x0 + (c + .5) * pitch, y0 + j * rh + .17, (k - 1.5) * .6); d.rotation.set(0, 0, 0); d.scale.set(1, 1, 1); d.updateMatrix();
-      crates.setMatrixAt(i, d.matrix); crates.setColorAt(i, C('#9fb6dc')); this.crateInfo.push({ j, k }); i++;
+      crates.setMatrixAt(i, d.matrix); crates.setColorAt(i, C('#9fb6dc')); i++;
     }
     g.add(crates);
     this.C = C;
@@ -1601,16 +1602,14 @@ const T3D = {
   applyData() {
     if (!this.ready) return;
     const by = this.by, base = new THREE.Color('#9fb6dc'), tmp = new THREE.Color();
-    // tint the crates of each side by how often they were dirty
-    const worst = (a, b) => { const x = by[a] || { p: 0, dirty: 0 }, y = by[b] || { p: 0, dirty: 0 }; return x.p >= y.p ? x : y; };
-    const side = { L: worst('Crates_out_l', 'Crates_in_l'), R: worst('Crates_out_r', 'Crates_in_r') };
-    this.crateInfo.forEach((ci, i) => {
-      const c = side[ci.k < 2 ? 'L' : 'R'];
+    // tint the crates by how often they were dirty
+    const c = by.Crates_all;
+    for (let i = 0; i < this.crateCount; i++) {
       tmp.copy(base);
       if (c && c.dirty) tmp.lerp(new THREE.Color(this.sev(c.p)), .78);
       tmp.offsetHSL(0, 0, ((i * 37) % 7 - 3) * .006);
       this.crates.setColorAt(i, tmp.convertSRGBToLinear());
-    });
+    }
     this.crates.instanceColor.needsUpdate = true;
     this.ml.innerHTML = Object.keys(T3D_PTS).map(k => {
       const c = by[k] || { p: 0, dirty: 0 }, clr = this.sev(c.p), lt = c.p > 0 && c.p < 4;
@@ -1647,9 +1646,7 @@ const T3D = {
     (this.marks || []).forEach(b => {
       const P = T3D_PTS[b.dataset.hot]; if (!P) return;
       const [x, y, z] = P.p;
-      if (P.side === 'L') { v.set(x, y, -Math.abs(z)); n.set(0, 0, -1); }
-      else if (P.side === 'R') { v.set(x, y, Math.abs(z)); n.set(0, 0, 1); }
-      else if (P.side === 'rear') { v.set(x, y, camSide * Math.abs(z)); n.set(-1, 0, 0); }
+      if (P.side === 'rear') { v.set(x, y, camSide * Math.abs(z)); n.set(-1, 0, 0); }
       else { v.set(x, y, camSide * Math.abs(z)); n.set(0, 0, camSide); }
       const facing = n.dot(this.n2 = (this.n2 || new THREE.Vector3()).copy(cp).sub(v).normalize()) > .08;
       v.project(this.cam);

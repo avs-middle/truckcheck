@@ -774,17 +774,14 @@ const SECTIONS = {
   module: {
     en: 'Module unit', th: 'โมดูลจับไก่', tag: 'Module',
     items: [
-      ['under_frame', 'Under the steel frame', 'ใต้โครงเหล็ก'],
+      ['under_frame', 'Under the module', 'ใต้โมดูล'],
       ['around', 'Module', 'โมดูล'],   // edges + all around, one point (sent in Module_around)
     ],
   },
   crates: {
     en: 'Chicken crates', th: 'กล่องจับไก่', tag: 'Crates',
     items: [
-      ['out_l', 'Around the crates · left', 'รอบกล่อง ด้านซ้าย'],
-      ['in_l', 'Inside the crates · left', 'ด้านในกล่อง ด้านซ้าย'],
-      ['out_r', 'Around the crates · right', 'รอบกล่อง ด้านขวา'],
-      ['in_r', 'Inside the crates · right', 'ด้านในกล่อง ด้านขวา'],
+      ['all', 'Chicken crates', 'กล่องจับไก่'],   // one point; sent in all four old List columns (Crates_out_l/in_l/out_r/in_r)
     ],
   },
 };
@@ -808,13 +805,21 @@ const farmKey = f => String(f || '').replace(/^\s*ฟาร์ม\s*/, '').repla
 const FARM_BIZ = {}; Object.keys(FARMS_BY_BIZ).forEach(b => FARMS_BY_BIZ[b].forEach(f => { FARM_BIZ[farmKey(f)] = b; }));
 const bizOfFarm = f => FARM_BIZ[farmKey(f)] || (Persist.get('farmBiz', {}) || {})[farmKey(f)] || '';   // farms added on this phone remember their business
 const batchOk = v => /^\d{3}$/.test(String(v || '').trim());   // batch numbers are always 3 digits, e.g. 701
-/* Records and drafts from before the two module points became one: keep what was ticked */
-function mergeModule(rec) {
-  const it = rec && rec.sections && rec.sections.module && rec.sections.module.items; if (!it || !it.edges) return false;
-  const e = it.edges, a = it.around || { status: null, findings: [] }; delete it.edges;
-  const f = [...new Set([...(a.findings || []), ...(e.findings || [])])];
-  it.around = e.status === 'dirty' || a.status === 'dirty' ? { status: 'dirty', findings: f } : { status: a.status && e.status ? 'clean' : null, findings: [] };
-  return true;
+const CRATE_COLS = ['out_l', 'in_l', 'out_r', 'in_r'];
+/* Records and drafts from before points were merged (module edges + around, four crate points): keep what was ticked.
+   Dirty when any old point was dirty, clean only when all of them were ticked clean. */
+function mergePoints(rec) {
+  const S = rec && rec.sections; if (!S) return false;
+  const merge = (sec, from, to) => {
+    const it = S[sec] && S[sec].items; if (!it || !from.some(k => k !== to && it[k])) return false;
+    const old = from.map(k => it[k] || { status: null, findings: [] }); from.forEach(k => { delete it[k]; });
+    const dirty = old.filter(o => o.status === 'dirty'), other = [...new Set(dirty.map(o => String(o.other || '').trim()).filter(Boolean))].join(', ');
+    it[to] = { status: dirty.length ? 'dirty' : old.every(o => o.status) ? 'clean' : null, findings: [...new Set(dirty.flatMap(o => o.findings || []))] };
+    if (other) it[to].other = other;
+    return true;
+  };
+  const a = merge('module', ['edges', 'around'], 'around'), b = merge('crates', CRATE_COLS, 'all');
+  return a || b;
 }
 const PROVINCES = ['ลพบุรี', 'สระบุรี', 'พระนครศรีอยุธยา', 'นครราชสีมา', 'สิงห์บุรี', 'อ่างทอง', 'ชัยนาท', 'นครปฐม', 'ปทุมธานี', 'สุพรรณบุรี', 'เพชรบูรณ์', 'ชลบุรี', 'ฉะเชิงเทรา', 'นครนายก', 'ปราจีนบุรี', 'กรุงเทพมหานคร'];
 
@@ -858,9 +863,9 @@ class Store extends EventTarget {
     this.vehicle = draft && draft.sections ? draft : this.blankVehicle();
     this.editing = Persist.get('edit', null);   // { id, stash: { vehicle, awaitingNext } } while a saved truck is being edited
     if (this.editing && !this.saved.some(r => r.id === this.editing.id)) { this.editing = null; Persist.set('edit', null); }
-    if (mergeModule(this.vehicle)) Persist.set('draft', this.vehicle);
-    if (this.editing && this.editing.stash && mergeModule(this.editing.stash.vehicle)) Persist.set('edit', this.editing);
-    if (this.saved.filter(mergeModule).length) Persist.set('saved', this.saved);
+    if (mergePoints(this.vehicle)) Persist.set('draft', this.vehicle);
+    if (this.editing && this.editing.stash && mergePoints(this.editing.stash.vehicle)) Persist.set('edit', this.editing);
+    if (this.saved.filter(mergePoints).length) Persist.set('saved', this.saved);
     this._t = 0;
   }
   get editingId() { return this.editing ? this.editing.id : null; }
@@ -1114,7 +1119,7 @@ const Alerts = {
     const local = store.saved.filter(r => r.id !== selfId && r.overall === 'dirty' && this.key(r.plate) === k && Date.parse(r.savedAt) > since);
     const n = (srv ? srv.n : 0) + local.length; if (!n) return null;
     let last = srv ? srv.last : '', farm = srv ? srv.farm : '';
-    const pts = srv && srv.points ? [...new Set(srv.points.map(p => p === 'ขอบโมดูล' || p === 'โมดูลรอบคัน' ? 'โมดูล' : p.replace(' 2 แถวล่าง', '')))] : [];
+    const pts = srv && srv.points ? [...new Set(srv.points.map(p => p === 'ขอบโมดูล' || p === 'โมดูลรอบคัน' ? 'โมดูล' : p === 'ใต้โครงเหล็ก' ? 'ใต้โมดูล' : /รอบกล่อง|ในกล่อง/.test(p) ? 'กล่องจับไก่' : p))] : [];
     local.forEach(r => {
       if (!last || r.date >= last) { last = r.date; farm = r.farm; }
       for (const sk in SECTIONS) SECTIONS[sk].items.forEach(([id, , th]) => { const it = (r.sections[sk] || { items: {} }).items[id]; if (it && it.status === 'dirty' && !pts.includes(th)) pts.unshift(th); });
@@ -1144,7 +1149,8 @@ const Mail = {
       VehicleNo: rec.vehicleNo, SavedAt: isoLocal(rec.savedAt),
     };
     for (const k in SECTIONS) SECTIONS[k].items.forEach(([id]) => { const it = rec.sections[k].items[id]; d[`${SECTIONS[k].tag}_${id}`] = this.st(it && it.status); });
-    d.Module_edges = d.Module_around;   // the module is one point now; the old List column gets the same value so the Flow and List need no change
+    d.Module_edges = d.Module_around;   // module and crates are one point each now; the old List columns get the same value so the Flow and List need no change
+    CRATE_COLS.forEach(c => { d['Crates_' + c] = d.Crates_all; }); delete d.Crates_all;
     for (const k in SECTIONS) d[SECTIONS[k].tag + 'Result'] = this.res(rec.sections[k].result);
     d.OverallResult = this.res(rec.overall);
     for (const k in SECTIONS) d[SECTIONS[k].tag + 'Photos'] = names[k].join(';');
@@ -1736,7 +1742,7 @@ class World {
        Clean points -> glossy finish with twinkling glints.
    ===================================================================== */
 const REGIONS = ['body:_all', 'body:exterior', 'body:tail_front', 'body:tail_rear', 'body:side_lights', 'body:mudguards', 'body:rope_hooks',
-  'module:under_frame', 'module:around', 'crates:out_l', 'crates:in_l', 'crates:out_r', 'crates:in_r'];
+  'module:under_frame', 'module:around', 'crates:all'];
 const RI = Object.fromEntries(REGIONS.map((k, i) => [k, i]));
 const GRIME_VERT_HEAD = 'uniform vec3 uOffset; varying vec3 vDirtPos; varying float vIDirt; varying float vIClean;\n';
 const GRIME_VERT_BODY = `
@@ -1859,10 +1865,9 @@ class Grime {
       });
       const c = this.centers[RI[region]]; c.add(new THREE.Vector3(x, y, z)); counts[region] = (counts[region] || 0) + 1;
     };
-    const crateRegion = (j, s) => s < 0 ? 'crates:out_l' : 'crates:out_r';
-    for (let k = 0; k < 280; k++) { const s = r() < .5 ? -1 : 1, j = (r() * t.rows) | 0; add('crates', 'f', crateRegion(j, s), x0 + r() * L, y0 + j * rh + .04 + r() * .25, s * 1.2, 0, 0, s, .04 + r() * .03, .07 + r() * .04, 1); }
-    for (let k = 0; k < 180; k++) { const s = r() < .5 ? -1 : 1, j = (r() * t.rows) | 0; add('crates', r() < .75 ? 'l' : 'm', crateRegion(j, s), x0 + r() * L, y0 + j * rh + .02, s * (1.16 + r() * .04), 0, 1, 0, .03 + r() * .04, .012, .025); }
-    for (let k = 0; k < 90; k++) { const kk = r() < .5 ? 1 : 2, j = (r() * t.rows) | 0; add('crates', 'l', kk === 1 ? 'crates:in_l' : 'crates:in_r', x0 + r() * L, y0 + j * rh + .025, (kk - 1.5) * .6 + (r() - .5) * .4, 0, 1, 0, .04 + r() * .04, .012, .03); }
+    for (let k = 0; k < 280; k++) { const s = r() < .5 ? -1 : 1, j = (r() * t.rows) | 0; add('crates', 'f', 'crates:all', x0 + r() * L, y0 + j * rh + .04 + r() * .25, s * 1.2, 0, 0, s, .04 + r() * .03, .07 + r() * .04, 1); }
+    for (let k = 0; k < 180; k++) { const s = r() < .5 ? -1 : 1, j = (r() * t.rows) | 0; add('crates', r() < .75 ? 'l' : 'm', 'crates:all', x0 + r() * L, y0 + j * rh + .02, s * (1.16 + r() * .04), 0, 1, 0, .03 + r() * .04, .012, .025); }
+    for (let k = 0; k < 90; k++) { const kk = r() < .5 ? 1 : 2, j = (r() * t.rows) | 0; add('crates', 'l', 'crates:all', x0 + r() * L, y0 + j * rh + .025, (kk - 1.5) * .6 + (r() - .5) * .4, 0, 1, 0, .04 + r() * .04, .012, .03); }
     for (let k = 0; k < 70; k++) { const s = r() < .5 ? -1 : 1; add('module', r() < .65 ? 'l' : 'm', 'module:around', x0 - .1 + r() * (L + .2), 1.21 + r() * .02, s * (1.22 + r() * .03), 0, 1, 0, .04 + r() * .05, .014, .03); }
     for (let k = 0; k < 40; k++) { const s = r() < .5 ? -1 : 1; add('module', 'm', 'module:under_frame', x0 + r() * L, 1.07 + r() * .1, s * 1.255, 0, 0, s, .03 + r() * .04, .02 + r() * .02, .008); }
     for (let k = 0; k < 60; k++) { const s = r() < .5 ? -1 : 1; add('module', 'f', 'module:around', x0 + Math.round(r() * 7) * pitch, y0 + r() * (top - y0), s * 1.262, 0, 0, s, .035, .06 + r() * .03, 1); }
@@ -1890,8 +1895,8 @@ class Grime {
     const t = this.t, r = mulberry32(77), pos = [], size = [], phase = [], reg = [];
     const add = (region, x, y, z, sz) => { pos.push(x, y, z); size.push(sz || .25 + r() * .2); phase.push(r()); reg.push(RI[region]); };
     const x0 = t.x0, L = t.L, y0 = t.y0, rh = t.rh, top = t.top, pitch = t.pitch;
-    for (let k = 0; k < 90; k++) { const s = r() < .5 ? -1 : 1, j = (r() * t.rows) | 0; add(s < 0 ? 'crates:out_l' : 'crates:out_r', x0 + r() * L, y0 + j * rh + .05 + r() * .22, s * 1.27); }
-    for (let k = 0; k < 16; k++) { const x = x0 + r() * L, z = r() < .5 ? -1.26 : 1.26; add(z < 0 ? 'crates:in_l' : 'crates:in_r', x, y0 + ((r() * t.rows) | 0) * rh + .15, z); }
+    for (let k = 0; k < 90; k++) { const s = r() < .5 ? -1 : 1, j = (r() * t.rows) | 0; add('crates:all', x0 + r() * L, y0 + j * rh + .05 + r() * .22, s * 1.27); }
+    for (let k = 0; k < 16; k++) { const x = x0 + r() * L, z = r() < .5 ? -1.26 : 1.26; add('crates:all', x, y0 + ((r() * t.rows) | 0) * rh + .15, z); }
     for (let k = 0; k < 24; k++) { const s = r() < .5 ? -1 : 1; add('module:around', x0 + Math.round(r() * 7) * pitch, y0 + r() * (top - y0), s * 1.3); }
     for (let k = 0; k < 8; k++) { const s = r() < .5 ? -1 : 1; add('module:around', x0 + r() * L, y0 - .13, s * 1.3); }
     for (let k = 0; k < 6; k++) { const s = r() < .5 ? -1 : 1; add('module:under_frame', x0 + r() * L, 1.13, s * 1.3); }
@@ -1928,13 +1933,8 @@ class Grime {
       this.secGoal[sec] = sec === 'crates' ? [0, 0] : [dirty ? .5 + .5 * dirty / items.length : 0, dirty ? 0 : clean / items.length];
       if (sec === 'body') setReg('body:_all', 0, !dirty && clean === items.length ? 1 : 0);
     }
-    const d = { out_l: flag('crates', 'out_l'), in_l: flag('crates', 'in_l'), out_r: flag('crates', 'out_r'), in_r: flag('crates', 'in_r') };
-    this.t.crateBase.forEach((b, i) => {
-      const w = { out_l: b.k === 0 ? 1 : b.k === 1 ? .3 : 0, in_l: b.k < 2 ? .6 : 0, out_r: b.k === 3 ? 1 : b.k === 2 ? .3 : 0, in_r: b.k >= 2 ? .6 : 0 };   // all rows
-      let gd = 0, cs = 0, cn = 0;
-      for (const k in w) { if (!w[k]) continue; if (d[k] === 'dirty') gd = Math.max(gd, w[k]); if (w[k] >= .5) { cn++; if (d[k] === 'clean') cs++; } }
-      this.gD[i] = gd; this.gC[i] = gd ? 0 : (cn ? cs / cn : 0) * .9;
-    });
+    const cr = flag('crates', 'all');
+    this.t.crateBase.forEach((b, i) => { this.gD[i] = cr === 'dirty' ? (b.k === 0 || b.k === 3 ? 1 : .6) : 0; this.gC[i] = cr === 'clean' ? .9 : 0; });
     if (snap) { this.dirt.set(this.dirtGoal); this.clean.set(this.cleanGoal); this.aD.set(this.gD); this.aC.set(this.gC); for (const k in this.secGoal) { this.sec[k].uDirt.value = this.secGoal[k][0]; this.sec[k].uClean.value = this.secGoal[k][1]; } }
     this.moving = true;
     return snap ? [] : ev;
