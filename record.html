@@ -212,6 +212,7 @@ legend{font:700 10px/1 var(--f-display);letter-spacing:.06em;text-transform:uppe
 .seg button[aria-pressed="true"][data-v="dirty"]{background:var(--dirty);color:#fff}
 .finds{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .finds .lbl{color:var(--dirty)}
+.finds .find-other{flex:1 1 100%;padding:8px 10px}
 .chip{font:600 13px/1 var(--f-thai);padding:7px 10px;border:2px dashed var(--dirty);background:#fff;color:var(--dirty);cursor:pointer}
 .chip[aria-pressed="true"]{background:var(--dirty);color:#fff;border-style:solid}
 .never{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
@@ -762,6 +763,7 @@ const SECTIONS = {
   body: {
     en: 'Truck body', th: 'รถจับไก่', tag: 'Body',
     items: [
+      ['exterior', 'Truck body cleanliness', 'ความสะอาดตัวรถ'],
       ['tail_front', 'Tail lights · front', 'ไฟท้ายรถ ด้านหน้า'],
       ['tail_rear', 'Tail lights · rear', 'ไฟท้ายรถ ด้านหลัง'],
       ['side_lights', 'Side lights', 'ไฟข้างรถ'],
@@ -773,21 +775,20 @@ const SECTIONS = {
     en: 'Module unit', th: 'โมดูลจับไก่', tag: 'Module',
     items: [
       ['under_frame', 'Under the steel frame', 'ใต้โครงเหล็ก'],
-      ['edges', 'Module edges', 'ขอบโมดูล'],
-      ['around', 'Module, all around the truck', 'โมดูลรอบคัน'],
+      ['around', 'Module', 'โมดูล'],   // edges + all around, one point (sent in Module_around)
     ],
   },
   crates: {
     en: 'Chicken crates', th: 'กล่องจับไก่', tag: 'Crates',
     items: [
-      ['out_l', 'Around the crates · bottom 2 rows, left', 'รอบกล่อง 2 แถวล่าง ด้านซ้าย'],
-      ['in_l', 'Inside the crates · bottom 2 rows, left', 'ด้านในกล่อง 2 แถวล่าง ด้านซ้าย'],
-      ['out_r', 'Around the crates · bottom 2 rows, right', 'รอบกล่อง 2 แถวล่าง ด้านขวา'],
-      ['in_r', 'Inside the crates · bottom 2 rows, right', 'ด้านในกล่อง 2 แถวล่าง ด้านขวา'],
+      ['out_l', 'Around the crates · left', 'รอบกล่อง ด้านซ้าย'],
+      ['in_l', 'Inside the crates · left', 'ด้านในกล่อง ด้านซ้าย'],
+      ['out_r', 'Around the crates · right', 'รอบกล่อง ด้านขวา'],
+      ['in_r', 'Inside the crates · right', 'ด้านในกล่อง ด้านขวา'],
     ],
   },
 };
-const FINDINGS = [['feather', 'Feathers', 'ขนไก่'], ['manure', 'Manure', 'ขี้ไก่'], ['litter', 'Old litter', 'แกลบเก่า']];
+const FINDINGS = [['feather', 'Feathers', 'ขนไก่'], ['manure', 'Manure', 'ขี้ไก่'], ['litter', 'Old litter', 'แกลบเก่า'], ['other', 'Other', 'อื่นๆ']];   // 'other' has a free-text detail in item.other
 const VEHICLE_FIELDS = [['plate', 'Plate', 'ทะเบียน'], ['province', 'Province', 'จังหวัด'], ['time', 'Check time', 'เวลาตรวจ']];
 const HOUSE_FIELDS = [['business', 'Business'], ['farm', 'Farm'], ['batchNo', 'Rearing batch'], ['inspector', 'Inspector'], ['date', 'Inspection date']];
 const INSPECTORS = { vet: ['Veterinarian', 'สัตวแพทย์'], staff: ['Farm staff', 'เจ้าหน้าที่ฟาร์ม'] };
@@ -805,7 +806,16 @@ const FARMS_BY_BIZ = {
 const FARMS = [].concat(...Object.values(FARMS_BY_BIZ));
 const farmKey = f => String(f || '').replace(/^\s*ฟาร์ม\s*/, '').replace(/\s+/g, '');   // "ฟาร์มสวนหอม 1" = "สวนหอม1"
 const FARM_BIZ = {}; Object.keys(FARMS_BY_BIZ).forEach(b => FARMS_BY_BIZ[b].forEach(f => { FARM_BIZ[farmKey(f)] = b; }));
-const bizOfFarm = f => FARM_BIZ[farmKey(f)] || '';
+const bizOfFarm = f => FARM_BIZ[farmKey(f)] || (Persist.get('farmBiz', {}) || {})[farmKey(f)] || '';   // farms added on this phone remember their business
+const batchOk = v => /^\d{3}$/.test(String(v || '').trim());   // batch numbers are always 3 digits, e.g. 701
+/* Records and drafts from before the two module points became one: keep what was ticked */
+function mergeModule(rec) {
+  const it = rec && rec.sections && rec.sections.module && rec.sections.module.items; if (!it || !it.edges) return false;
+  const e = it.edges, a = it.around || { status: null, findings: [] }; delete it.edges;
+  const f = [...new Set([...(a.findings || []), ...(e.findings || [])])];
+  it.around = e.status === 'dirty' || a.status === 'dirty' ? { status: 'dirty', findings: f } : { status: a.status && e.status ? 'clean' : null, findings: [] };
+  return true;
+}
 const PROVINCES = ['ลพบุรี', 'สระบุรี', 'พระนครศรีอยุธยา', 'นครราชสีมา', 'สิงห์บุรี', 'อ่างทอง', 'ชัยนาท', 'นครปฐม', 'ปทุมธานี', 'สุพรรณบุรี', 'เพชรบูรณ์', 'ชลบุรี', 'ฉะเชิงเทรา', 'นครนายก', 'ปราจีนบุรี', 'กรุงเทพมหานคร'];
 
 class Store extends EventTarget {
@@ -848,6 +858,9 @@ class Store extends EventTarget {
     this.vehicle = draft && draft.sections ? draft : this.blankVehicle();
     this.editing = Persist.get('edit', null);   // { id, stash: { vehicle, awaitingNext } } while a saved truck is being edited
     if (this.editing && !this.saved.some(r => r.id === this.editing.id)) { this.editing = null; Persist.set('edit', null); }
+    if (mergeModule(this.vehicle)) Persist.set('draft', this.vehicle);
+    if (this.editing && this.editing.stash && mergeModule(this.editing.stash.vehicle)) Persist.set('edit', this.editing);
+    if (this.saved.filter(mergeModule).length) Persist.set('saved', this.saved);
     this._t = 0;
   }
   get editingId() { return this.editing ? this.editing.id : null; }
@@ -914,14 +927,16 @@ class Store extends EventTarget {
   setItem(sec, id, status) {
     const it = this.vehicle.sections[sec].items[id] || (this.vehicle.sections[sec].items[id] = { status: null, findings: [] });
     it.status = it.status === status ? null : status;
-    if (it.status !== 'dirty') it.findings = [];
+    if (it.status !== 'dirty') { it.findings = []; delete it.other; }
     this.emit(sec);
   }
   toggleFinding(sec, id, f) {
     const it = this.vehicle.sections[sec].items[id]; if (!it) return;
     const i = it.findings.indexOf(f); i >= 0 ? it.findings.splice(i, 1) : it.findings.push(f);
+    if (f === 'other' && i >= 0) delete it.other;
     this.emit(sec);
   }
+  setOther(sec, id, t) { const it = this.vehicle.sections[sec].items[id]; if (!it) return; it.other = t; this.persistSoon(); this.touch(); }
   markAllClean(sec) {
     SECTIONS[sec].items.forEach(([id]) => { this.vehicle.sections[sec].items[id] = { status: 'clean', findings: [] }; });
     this.emit(sec);
@@ -952,11 +967,11 @@ class Store extends EventTarget {
     const complete = done === total;
     return { done, total, complete, dirty, needPhoto, onlyPhoto: needPhoto && done === total - 1, result: complete ? (dirty ? 'dirty' : 'clean') : null, photos };
   }
-  house() { const done = HOUSE_FIELDS.filter(([f]) => String(this.batch[f] || '').trim()).length; return { done, total: 5, complete: done === 5 }; }
+  house() { const done = HOUSE_FIELDS.filter(([f]) => f === 'batchNo' ? batchOk(this.batch[f]) : String(this.batch[f] || '').trim()).length; return { done, total: 5, complete: done === 5 }; }
   vehicleInfoMissing() { return VEHICLE_FIELDS.filter(([f]) => !String(this.vehicle[f] || '').trim()); }
   missing() {
     const m = [];
-    if (!this.house().complete) m.push('ข้อมูลฟาร์ม');
+    if (!this.house().complete) m.push(String(this.batch.batchNo || '').trim() && !batchOk(this.batch.batchNo) ? 'ข้อมูลฟาร์ม (เลขรุ่นต้องมี 3 หลัก)' : 'ข้อมูลฟาร์ม');
     for (const k in SECTIONS) { const st = this.section(k); if (!st.complete) m.push(st.onlyPhoto ? 'รูป' + SECTIONS[k].th : SECTIONS[k].th); }
     return m;
   }
@@ -969,7 +984,7 @@ class Store extends EventTarget {
       plate: v.plate.trim(), province: v.province.trim(), company: v.company.trim(), time: v.time, crate: v.crate,
       sections: {},
     };
-    if (b.farm && /^\d+$/.test(String(b.batchNo || '').trim())) { const lb = Persist.get('lastBatch', {}); lb[b.farm] = String(b.batchNo).trim(); Persist.set('lastBatch', lb); }
+    if (b.farm && batchOk(b.batchNo)) { const lb = Persist.get('lastBatch', {}); lb[b.farm] = String(b.batchNo).trim(); Persist.set('lastBatch', lb); }
     for (const k in SECTIONS) {
       const s = this.section(k);
       rec.sections[k] = { result: s.result, items: JSON.parse(JSON.stringify(v.sections[k].items)), note: v.sections[k].note || '', photoCount: s.photos };
@@ -1003,7 +1018,7 @@ class Store extends EventTarget {
   clearAll() {
     this.lists = Store.defaultLists(); this.batch = Store.defaultBatch(); this.saved = []; this.photos = {}; this.recPhotos = {}; this.vehicle = this.blankVehicle();
     PhotoDB.clear();
-    ['lists', 'batch', 'saved', 'outbox', 'draft', 'spcfg'].forEach(k => { try { localStorage.removeItem('ptvi:' + k); } catch (e) { /* storage unavailable */ } });
+    ['lists', 'batch', 'saved', 'outbox', 'draft', 'spcfg', 'farmBiz'].forEach(k => { try { localStorage.removeItem('ptvi:' + k); } catch (e) { /* storage unavailable */ } });
     this.emit('all');
   }
   resetBatch() { this.saved.forEach(r => PhotoDB.del('r:' + r.id)); this.saved = []; this.recPhotos = {}; Persist.set('saved', []); this.emit('all'); }
@@ -1099,7 +1114,7 @@ const Alerts = {
     const local = store.saved.filter(r => r.id !== selfId && r.overall === 'dirty' && this.key(r.plate) === k && Date.parse(r.savedAt) > since);
     const n = (srv ? srv.n : 0) + local.length; if (!n) return null;
     let last = srv ? srv.last : '', farm = srv ? srv.farm : '';
-    const pts = srv && srv.points ? srv.points.slice() : [];
+    const pts = srv && srv.points ? [...new Set(srv.points.map(p => p === 'ขอบโมดูล' || p === 'โมดูลรอบคัน' ? 'โมดูล' : p.replace(' 2 แถวล่าง', '')))] : [];
     local.forEach(r => {
       if (!last || r.date >= last) { last = r.date; farm = r.farm; }
       for (const sk in SECTIONS) SECTIONS[sk].items.forEach(([id, , th]) => { const it = (r.sections[sk] || { items: {} }).items[id]; if (it && it.status === 'dirty' && !pts.includes(th)) pts.unshift(th); });
@@ -1123,12 +1138,13 @@ const Mail = {
   /* Only what Power Automate reads. Findings, notes and crate colour stay in the readable part. */
   data(rec, names) {
     const d = {
-      v: 1, InspectionID: rec.id,
+      v: (rec.sections.body.items.exterior || {}).status ? 2 : 1, InspectionID: rec.id,   // 2 = has the body cleanliness point
       Business: rec.business, Farm: rec.farm, RearingBatch: rec.batchNo, Inspector: this.insp(rec.inspector), InspectionDate: rec.date,
       Plate: rec.plate, Province: rec.province, Carrier: rec.company, CheckTime: rec.time,
       VehicleNo: rec.vehicleNo, SavedAt: isoLocal(rec.savedAt),
     };
     for (const k in SECTIONS) SECTIONS[k].items.forEach(([id]) => { const it = rec.sections[k].items[id]; d[`${SECTIONS[k].tag}_${id}`] = this.st(it && it.status); });
+    d.Module_edges = d.Module_around;   // the module is one point now; the old List column gets the same value so the Flow and List need no change
     for (const k in SECTIONS) d[SECTIONS[k].tag + 'Result'] = this.res(rec.sections[k].result);
     d.OverallResult = this.res(rec.overall);
     for (const k in SECTIONS) d[SECTIONS[k].tag + 'Photos'] = names[k].join(';');
@@ -1137,14 +1153,14 @@ const Mail = {
   },
   subject(rec) { return `[TruckCheck] ${rec.farm} รุ่น ${rec.batchNo} · คันที่ ${pad2(rec.vehicleNo)} · ${rec.plate} ${rec.province} · ${this.res(rec.overall)}`; },
   text(rec, names, compact) {
-    const fth = f => (FINDINGS.find(x => x[0] === f) || [f, f, f])[2];
+    const fth = (f, it) => (FINDINGS.find(x => x[0] === f) || [f, f, f])[2] + (f === 'other' && String(it.other || '').trim() ? ` (${it.other.trim()})` : '');
     const L = [
       `รายงานผลตรวจรถจับไก่ · คันที่ ${pad2(rec.vehicleNo)} · ผลรวมทั้งคัน: ${this.res(rec.overall)}`, '',
       `กิจการ: ${rec.business}`, `ฟาร์ม: ${rec.farm}`, `รุ่นการเลี้ยง: ${rec.batchNo}`, `ผู้ตรวจ: ${this.insp(rec.inspector)}`, `วันที่ตรวจ: ${fmtDate(rec.date)}`,
       `ทะเบียน: ${rec.plate}`, `จังหวัด: ${rec.province}`, `เวลาตรวจ: ${rec.time}`,
       `สีกล่อง: ${CRATE_COLORS[rec.crate] ? CRATE_COLORS[rec.crate][1] : (rec.crate || '-')}`, `เวลาบันทึก: ${fmtStamp(rec.savedAt)}`, '',
     ];
-    const tally = { feather: 0, manure: 0, litter: 0 };
+    const tally = { feather: 0, manure: 0, litter: 0, other: 0 };
     for (const k in SECTIONS) {
       const sec = rec.sections[k];
       L.push(`■ ${SECTIONS[k].th} (${SECTIONS[k].tag}): ${this.res(sec.result)}`);
@@ -1154,13 +1170,13 @@ const Mail = {
         f.forEach(x => { if (x in tally) tally[x]++; });
         if (compact && it.status !== 'dirty') return;
         shown++;
-        L.push(`   - ${th}: ${this.st(it.status)}${it.status === 'dirty' ? ` · พบ: ${f.length ? f.map(fth).join(', ') : 'ไม่ได้ระบุ'}` : ''}`);
+        L.push(`   - ${th}: ${this.st(it.status)}${it.status === 'dirty' ? ` · พบ: ${f.length ? f.map(x => fth(x, it)).join(', ') : 'ไม่ได้ระบุ'}` : ''}`);
       });
       if (compact && !shown) L.push('   - ทุกจุดสะอาด');
       if (sec.note) L.push(`   หมายเหตุ: ${sec.note}`);
       L.push(`   รูป: ${names[k].length ? names[k].join(', ') : 'ไม่มีรูปแนบ'}`, '');
     }
-    L.push(`สิ่งที่พบรวม: ขนไก่ ${tally.feather} จุด · ขี้ไก่ ${tally.manure} จุด · แกลบเก่า ${tally.litter} จุด`, '',
+    L.push(`สิ่งที่พบรวม: ขนไก่ ${tally.feather} จุด · ขี้ไก่ ${tally.manure} จุด · แกลบเก่า ${tally.litter} จุด · อื่นๆ ${tally.other} จุด`, '',
       '--- ข้อมูลสำหรับระบบ ห้ามแก้ไขส่วนนี้ ---', this.DATA_START, asciiJSON(this.data(rec, names)), this.DATA_END);
     return L.join('\n');
   },
@@ -1190,7 +1206,7 @@ const Excel = {
         CrateColour: r.crate, BodyResult: r.sections.body.result, ModuleResult: r.sections.module.result,
         CratesResult: r.sections.crates.result, OverallResult: r.overall,
         DirtyPoints: items.filter(i => i.status === 'dirty').length,
-        Feathers: count('feather'), Manure: count('manure'), OldLitter: count('litter'),
+        Feathers: count('feather'), Manure: count('manure'), OldLitter: count('litter'), Other: count('other'),
         PhotoCount: Object.values(r.sections).reduce((a, s) => a + (s.photoCount || 0), 0),
         Notes: Object.entries(r.sections).filter(([, s]) => s.note).map(([k, s]) => `${SECTIONS[k].tag}: ${s.note}`).join(' | '),
       };
@@ -1207,7 +1223,7 @@ const Excel = {
             InspectionID: r.id, Plate: r.plate, InspectionDate: r.date ? new Date(r.date + 'T00:00:00') : null,
             Farm: r.farm, RearingBatch: r.batchNo, Section: SECTIONS[k].en, SectionTH: SECTIONS[k].th,
             CheckPoint: en, CheckPointTH: th, Status: it.status || '', IsDirty: it.status === 'dirty' ? 1 : 0,
-            Feathers: f.includes('feather') ? 1 : 0, Manure: f.includes('manure') ? 1 : 0, OldLitter: f.includes('litter') ? 1 : 0,
+            Feathers: f.includes('feather') ? 1 : 0, Manure: f.includes('manure') ? 1 : 0, OldLitter: f.includes('litter') ? 1 : 0, Other: f.includes('other') ? 1 : 0, OtherDetail: it.other || '',
           });
         });
       }
@@ -1227,8 +1243,8 @@ const Excel = {
       ws['!cols'] = widths.map(w => ({ wch: w }));
       X.utils.book_append_sheet(wb, ws, name);
     };
-    add(this.inspectionRows(recs), 'Inspections', [14, 9, 24, 14, 12, 14, 13, 9, 18, 10, 16, 26, 11, 11, 12, 12, 12, 11, 9, 8, 9, 10, 30]);
-    add(this.checkpointRows(recs), 'CheckPoints', [14, 10, 13, 14, 12, 15, 12, 28, 20, 8, 7, 8, 8, 9]);
+    add(this.inspectionRows(recs), 'Inspections', [14, 9, 24, 14, 12, 14, 13, 9, 18, 10, 16, 26, 11, 11, 12, 12, 12, 11, 9, 8, 9, 7, 10, 30]);
+    add(this.checkpointRows(recs), 'CheckPoints', [14, 10, 13, 14, 12, 15, 12, 28, 20, 8, 7, 8, 8, 9, 7, 24]);
     return X.write(wb, { bookType: 'xlsx', type: 'array' });
   },
   filename(batch) {
@@ -1719,8 +1735,8 @@ class World {
        Dirty points -> mud, droppings, old litter, feathers on that part.
        Clean points -> glossy finish with twinkling glints.
    ===================================================================== */
-const REGIONS = ['body:_all', 'body:tail_front', 'body:tail_rear', 'body:side_lights', 'body:mudguards', 'body:rope_hooks',
-  'module:under_frame', 'module:edges', 'module:around', 'crates:out_l', 'crates:in_l', 'crates:out_r', 'crates:in_r'];
+const REGIONS = ['body:_all', 'body:exterior', 'body:tail_front', 'body:tail_rear', 'body:side_lights', 'body:mudguards', 'body:rope_hooks',
+  'module:under_frame', 'module:around', 'crates:out_l', 'crates:in_l', 'crates:out_r', 'crates:in_r'];
 const RI = Object.fromEntries(REGIONS.map((k, i) => [k, i]));
 const GRIME_VERT_HEAD = 'uniform vec3 uOffset; varying vec3 vDirtPos; varying float vIDirt; varying float vIClean;\n';
 const GRIME_VERT_BODY = `
@@ -1844,12 +1860,16 @@ class Grime {
       const c = this.centers[RI[region]]; c.add(new THREE.Vector3(x, y, z)); counts[region] = (counts[region] || 0) + 1;
     };
     const crateRegion = (j, s) => s < 0 ? 'crates:out_l' : 'crates:out_r';
-    for (let k = 0; k < 160; k++) { const s = r() < .5 ? -1 : 1, j = r() < .5 ? 0 : 1; add('crates', 'f', crateRegion(j, s), x0 + r() * L, y0 + j * rh + .04 + r() * .25, s * 1.2, 0, 0, s, .04 + r() * .03, .07 + r() * .04, 1); }
-    for (let k = 0; k < 90; k++) { const s = r() < .5 ? -1 : 1, j = r() < .5 ? 0 : 1; add('crates', r() < .75 ? 'l' : 'm', crateRegion(j, s), x0 + r() * L, y0 + j * rh + .02, s * (1.16 + r() * .04), 0, 1, 0, .03 + r() * .04, .012, .025); }
-    for (let k = 0; k < 50; k++) { const kk = r() < .5 ? 1 : 2, j = r() < .5 ? 0 : 1; add('crates', 'l', kk === 1 ? 'crates:in_l' : 'crates:in_r', x0 + r() * L, y0 + j * rh + .025, (kk - 1.5) * .6 + (r() - .5) * .4, 0, 1, 0, .04 + r() * .04, .012, .03); }
-    for (let k = 0; k < 70; k++) { const s = r() < .5 ? -1 : 1; add('module', r() < .65 ? 'l' : 'm', 'module:edges', x0 - .1 + r() * (L + .2), 1.21 + r() * .02, s * (1.22 + r() * .03), 0, 1, 0, .04 + r() * .05, .014, .03); }
+    for (let k = 0; k < 280; k++) { const s = r() < .5 ? -1 : 1, j = (r() * t.rows) | 0; add('crates', 'f', crateRegion(j, s), x0 + r() * L, y0 + j * rh + .04 + r() * .25, s * 1.2, 0, 0, s, .04 + r() * .03, .07 + r() * .04, 1); }
+    for (let k = 0; k < 180; k++) { const s = r() < .5 ? -1 : 1, j = (r() * t.rows) | 0; add('crates', r() < .75 ? 'l' : 'm', crateRegion(j, s), x0 + r() * L, y0 + j * rh + .02, s * (1.16 + r() * .04), 0, 1, 0, .03 + r() * .04, .012, .025); }
+    for (let k = 0; k < 90; k++) { const kk = r() < .5 ? 1 : 2, j = (r() * t.rows) | 0; add('crates', 'l', kk === 1 ? 'crates:in_l' : 'crates:in_r', x0 + r() * L, y0 + j * rh + .025, (kk - 1.5) * .6 + (r() - .5) * .4, 0, 1, 0, .04 + r() * .04, .012, .03); }
+    for (let k = 0; k < 70; k++) { const s = r() < .5 ? -1 : 1; add('module', r() < .65 ? 'l' : 'm', 'module:around', x0 - .1 + r() * (L + .2), 1.21 + r() * .02, s * (1.22 + r() * .03), 0, 1, 0, .04 + r() * .05, .014, .03); }
     for (let k = 0; k < 40; k++) { const s = r() < .5 ? -1 : 1; add('module', 'm', 'module:under_frame', x0 + r() * L, 1.07 + r() * .1, s * 1.255, 0, 0, s, .03 + r() * .04, .02 + r() * .02, .008); }
     for (let k = 0; k < 60; k++) { const s = r() < .5 ? -1 : 1; add('module', 'f', 'module:around', x0 + Math.round(r() * 7) * pitch, y0 + r() * (top - y0), s * 1.262, 0, 0, s, .035, .06 + r() * .03, 1); }
+    // soil clods stuck on the cab doors, the front bumper and the chassis side
+    for (let k = 0; k < 46; k++) { const s = r() < .5 ? -1 : 1, z = .02 + r() * .045, w = .7 + r() * .7;
+      if (k % 4 === 3) add('body', 'm', 'body:exterior', 4.93, .72 + r() * .3, (r() - .5) * 2.2, 1, 0, 0, z, z * w, z * 1.3);
+      else add('body', 'm', 'body:exterior', 3.4 + r() * 1.1, 1.05 + Math.pow(r(), 1.7) * 1.0, s * 1.155, 0, 0, s, z * 1.3, z * w, z); }
     for (let k = 0; k < 50; k++) { const s = r() < .5 ? -1 : 1, spot = k % 3; const x = spot === 0 ? 2.98 + (r() - .5) * .3 : spot === 1 ? -3.8 + (r() - .5) * .3 : -2.5 + (r() - .5) * 2.4; add('body', 'm', 'body:mudguards', x, spot === 2 ? 1.11 : .3 + r() * .55, s * (spot === 2 ? .7 + r() * .5 : 1.0 + r() * .25), 0, 1, 0, .04 + r() * .05, .025 + r() * .02, .03); }
     for (let k = 0; k < 30; k++) { const s = r() < .5 ? -1 : 1, x = [1.6, 0, -1.6, -3.3, -4.45][k % 5]; add('body', 'f', 'body:rope_hooks', x + (r() - .5) * .12, .98 + (r() - .5) * .16, s * 1.315, 0, 0, s, .035, .06, 1); }
     for (let k = 0; k < 20; k++) { const s = r() < .5 ? -1 : 1, x = [2.2, .6, -1.0, -2.6, -4.1][k % 5]; add('body', 'm', 'body:side_lights', x + (r() - .5) * .14, .98 + (r() - .5) * .05, s * 1.285, 0, 0, s, .025, .02, .006); }
@@ -1870,13 +1890,14 @@ class Grime {
     const t = this.t, r = mulberry32(77), pos = [], size = [], phase = [], reg = [];
     const add = (region, x, y, z, sz) => { pos.push(x, y, z); size.push(sz || .25 + r() * .2); phase.push(r()); reg.push(RI[region]); };
     const x0 = t.x0, L = t.L, y0 = t.y0, rh = t.rh, top = t.top, pitch = t.pitch;
-    for (let k = 0; k < 56; k++) { const s = r() < .5 ? -1 : 1, j = r() < .5 ? 0 : 1; add(s < 0 ? 'crates:out_l' : 'crates:out_r', x0 + r() * L, y0 + j * rh + .05 + r() * .22, s * 1.27); }
-    for (let k = 0; k < 8; k++) { const x = x0 + r() * L, z = (r() - .5) * 2.2; add(z < 0 ? 'crates:in_l' : 'crates:in_r', x, y0 + rh + .06, z); }
+    for (let k = 0; k < 90; k++) { const s = r() < .5 ? -1 : 1, j = (r() * t.rows) | 0; add(s < 0 ? 'crates:out_l' : 'crates:out_r', x0 + r() * L, y0 + j * rh + .05 + r() * .22, s * 1.27); }
+    for (let k = 0; k < 16; k++) { const x = x0 + r() * L, z = r() < .5 ? -1.26 : 1.26; add(z < 0 ? 'crates:in_l' : 'crates:in_r', x, y0 + ((r() * t.rows) | 0) * rh + .15, z); }
     for (let k = 0; k < 24; k++) { const s = r() < .5 ? -1 : 1; add('module:around', x0 + Math.round(r() * 7) * pitch, y0 + r() * (top - y0), s * 1.3); }
-    for (let k = 0; k < 8; k++) { const s = r() < .5 ? -1 : 1; add('module:edges', x0 + r() * L, y0 - .13, s * 1.3); }
+    for (let k = 0; k < 8; k++) { const s = r() < .5 ? -1 : 1; add('module:around', x0 + r() * L, y0 - .13, s * 1.3); }
     for (let k = 0; k < 6; k++) { const s = r() < .5 ? -1 : 1; add('module:under_frame', x0 + r() * L, 1.13, s * 1.3); }
     for (let k = 0; k < 16; k++) { const side = k % 3, s = r() < .5 ? -1 : 1; if (side === 2) add('body:_all', 4.8, 1.2 + r() * 1.9, (r() - .5) * 2); else add('body:_all', 3.05 + r() * 1.5, 1.15 + r() * 1.9, s * 1.2); }
     [-1, 1].forEach(s => {
+      [[3.6, 1.35], [4.3, 1.6], [4.0, 2.05]].forEach(([x, y]) => add('body:exterior', x, y, s * 1.2, .3));
       add('body:tail_front', 2.88, .74, s * 1.24, .3); add('body:tail_rear', -4.8, .78, s * .86, .3);
       [2.2, -1.0, -4.1].forEach(x => add('body:side_lights', x, .98, s * 1.33, .22));
       add('body:mudguards', 2.98, .62, s * 1.25, .26); add('body:mudguards', -3.8, .7, s * 1.25, .26);
@@ -1909,7 +1930,7 @@ class Grime {
     }
     const d = { out_l: flag('crates', 'out_l'), in_l: flag('crates', 'in_l'), out_r: flag('crates', 'out_r'), in_r: flag('crates', 'in_r') };
     this.t.crateBase.forEach((b, i) => {
-      const lo = b.j < 2, w = { out_l: lo && b.k === 0 ? 1 : lo && b.k === 1 ? .3 : 0, in_l: lo && b.k < 2 ? .6 : 0, out_r: lo && b.k === 3 ? 1 : lo && b.k === 2 ? .3 : 0, in_r: lo && b.k >= 2 ? .6 : 0 };
+      const w = { out_l: b.k === 0 ? 1 : b.k === 1 ? .3 : 0, in_l: b.k < 2 ? .6 : 0, out_r: b.k === 3 ? 1 : b.k === 2 ? .3 : 0, in_r: b.k >= 2 ? .6 : 0 };   // all rows
       let gd = 0, cs = 0, cn = 0;
       for (const k in w) { if (!w[k]) continue; if (d[k] === 'dirty') gd = Math.max(gd, w[k]); if (w[k] >= .5) { cn++; if (d[k] === 'clean') cs++; } }
       this.gD[i] = gd; this.gC[i] = gd ? 0 : (cn ? cs / cn : 0) * .9;
@@ -2425,7 +2446,7 @@ const POSES = {
   home: { tx: .2, ty: 1.9, tz: -1.5, th: .62, ph: 1.17, r: 15.5 },
   body: { tx: 3.2, ty: 1.7, tz: .4, th: .95, ph: 1.24, r: 8.2 },
   module: { tx: -.9, ty: 2.7, tz: 0, th: .14, ph: 1.2, r: 12.5 },
-  crates: { tx: -1.6, ty: 1.7, tz: 1.1, th: .28, ph: 1.36, r: 6.8 },
+  crates: { tx: -1.4, ty: 2.6, tz: .9, th: .28, ph: 1.32, r: 9.2 },
   house: { tx: -8, ty: 2.6, tz: -13, th: .5, ph: 1.12, r: 21 },
   intro: { tx: -6, ty: 2, tz: -14, th: 1.95, ph: .6, r: 62 },
 };
@@ -2661,16 +2682,23 @@ class App {
       s.removeListItem(ch.dataset.list, ch.dataset.v); this.renderSettingsLists(body); this.refreshDropdowns(); this.sfx.close(); Toast.show(`ลบ <b>${esc(ch.dataset.v)}</b> แล้ว`);
     } }));
   }
+  /* farms of the chosen business; farms added on this phone before they had a business show for every business */
+  farmOptions() {
+    const s = this.store, biz = s.batch.business, of = b => s.lists.farm.filter(f => bizOfFarm(f) === b).map(f => ({ value: f, label: f, group: b }));
+    const own = biz ? of(biz) : s.lists.business.flatMap(of);
+    return own.concat(s.lists.farm.filter(f => !bizOfFarm(f)).map(f => ({ value: f, label: f, group: 'ฟาร์มที่เพิ่มเอง' })));
+  }
   renderBatchHint(body) {
+    const bw = $('#batch-warn', body), bn = String(this.store.batch.batchNo || ''); if (bw) bw.hidden = !bn || batchOk(bn);
     const box = $('#batch-hint', body); if (!box) return;
     const s = this.store, cur = String(s.batch.batchNo || '');
     const mine = (Persist.get('lastBatch', {}) || {})[s.batch.farm], srv = Alerts.data && Alerts.data.batches ? Alerts.data.batches[farmKey(s.batch.farm)] : null;
-    const last = [mine, srv && srv.no].filter(x => /^\d+$/.test(String(x || ''))).sort((a, b) => b - a)[0];
-    if (!last || !/^\d+$/.test(last)) { box.hidden = true; return; }
-    const next = String(+last + 1);
+    const last = [mine, srv && srv.no].filter(batchOk).map(String).sort((a, b) => b - a)[0];
+    if (!last) { box.hidden = true; return; }
+    const next = +last < 999 ? String(+last + 1) : last;
     if (cur === last || cur === next) { box.hidden = true; return; }
     box.hidden = false;
-    box.innerHTML = `<span>รุ่นล่าสุดของฟาร์มนี้ <b>${esc(last)}</b></span>` + [[last, 'รุ่นเดิม'], [next, 'รุ่นใหม่']].map(([v, t]) => `<button type="button" class="btn small" data-batch="${v}">${t} ${v}</button>`).join('');
+    box.innerHTML = `<span>รุ่นล่าสุดของฟาร์มนี้ <b>${esc(last)}</b></span>` + [[last, 'รุ่นเดิม'], [next, 'รุ่นใหม่']].slice(0, next === last ? 1 : 2).map(([v, t]) => `<button type="button" class="btn small" data-batch="${v}">${t} ${v}</button>`).join('');
   }
   refreshDropdowns() {
     const s = this.store;
@@ -2729,30 +2757,35 @@ class App {
           <div class="field"><label for="f-farm"><span class="n">2</span>ฟาร์ม</label>
             <div class="combo"><span data-dd="farm"></span><button type="button" class="btn sq" data-add="farm" aria-label="เพิ่มฟาร์ม">+</button></div>
             <div class="addrow" data-row="farm" hidden><input id="f-farm-new" placeholder="ชื่อฟาร์มใหม่" autocomplete="off"><button type="button" class="btn" data-ok="farm">เพิ่ม</button></div></div>
-          <div class="field"><label for="f-batch"><span class="n">3</span>รุ่นการเลี้ยง</label><input id="f-batch" value="${esc(s.batch.batchNo)}" placeholder="เช่น 695" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off"><div class="batch-hint" id="batch-hint" hidden></div></div>
+          <div class="field"><label for="f-batch"><span class="n">3</span>รุ่นการเลี้ยง</label><input id="f-batch" value="${esc(s.batch.batchNo)}" placeholder="3 หลัก เช่น 701" inputmode="numeric" pattern="[0-9]{3}" maxlength="3" autocomplete="off"><p class="warn" id="batch-warn" hidden>${ICON_BANG(2)}<span>เลขรุ่นต้องมี 3 หลัก เช่น 701</span></p><div class="batch-hint" id="batch-hint" hidden></div></div>
           <div class="field"><label for="f-inspector"><span class="n">4</span>ผู้ตรวจ</label>
             <span data-dd="inspector"></span></div>
           <div class="field"><span class="lbl"><span class="n">5</span>วันที่ตรวจ</span>
             <button type="button" class="btn" id="f-date" style="justify-content:space-between;font-size:12px;padding:11px 12px" aria-expanded="false"><span id="f-date-t">${fmtDate(s.batch.date)}</span><span aria-hidden="true">▦</span></button>
             </div>`;
         const listOpts = list => list !== 'farm' ? s.lists[list].map(o => ({ value: o, label: o }))
-          : BUSINESSES.flatMap(b => s.lists.farm.filter(f => bizOfFarm(f) === b).map(f => ({ value: f, label: f, group: b })))
-              .concat(s.lists.farm.filter(f => !bizOfFarm(f)).map(f => ({ value: f, label: f, group: 'ฟาร์มอื่น ๆ' })));
+          : this.farmOptions();
         const showAdd = list => { const row = $(`[data-row="${list}"]`, body); row.hidden = false; row.querySelector('input').focus(); };
         const mount = (key, ps) => { const slot = $(`[data-dd="${key}"]`, body); slot.replaceWith(ps.el); return ps; };
         this.houseSel = {
-          business: mount('business', new PixelSelect({ id: 'f-business', options: listOpts('business'), value: s.batch.business, placeholder: 'เลือกกิจการ', addLabel: '+ เพิ่มกิจการ', onAdd: () => showAdd('business'), onChange: v => s.setBatch('business', v), sfx: this.sfx })),
+          business: mount('business', new PixelSelect({ id: 'f-business', options: listOpts('business'), value: s.batch.business, placeholder: 'เลือกกิจการ', addLabel: '+ เพิ่มกิจการ', onAdd: () => showAdd('business'), onChange: v => {
+            s.setBatch('business', v);
+            const fb = bizOfFarm(s.batch.farm), drop = !!s.batch.farm && !!fb && fb !== v;   // only this business's farms stay in the list
+            if (drop) s.setBatch('farm', '');
+            this.houseSel.farm.setOptions(listOpts('farm'), s.batch.farm); this.renderBatchHint(body);
+            if (drop) Toast.show(`เลือกฟาร์มของ <b>${esc(v)}</b>`);
+          }, sfx: this.sfx })),
           farm: mount('farm', new PixelSelect({ id: 'f-farm', options: listOpts('farm'), value: s.batch.farm, placeholder: 'เลือกฟาร์ม', addLabel: '+ เพิ่มฟาร์ม', onAdd: () => showAdd('farm'), onChange: v => {
             s.setBatch('farm', v);
             const b = bizOfFarm(v);   // the farm decides the business (dashboard PINs follow it)
-            if (b && s.batch.business !== b) { if (!s.lists.business.includes(b)) s.addList('business', b); s.setBatch('business', b); this.houseSel.business.setOptions(listOpts('business'), b); Toast.show(`กิจการเป็น <b>${esc(b)}</b> ตามฟาร์ม`, 'ok'); }
+            if (b && s.batch.business !== b) { if (!s.lists.business.includes(b)) s.addList('business', b); s.setBatch('business', b); this.houseSel.business.setOptions(listOpts('business'), b); this.houseSel.farm.setOptions(listOpts('farm'), v); Toast.show(`กิจการเป็น <b>${esc(b)}</b> ตามฟาร์ม`, 'ok'); }
             this.renderBatchHint(body);
           }, sfx: this.sfx })),
           inspector: mount('inspector', new PixelSelect({ id: 'f-inspector', options: Object.entries(INSPECTORS).map(([k, [en, th]]) => ({ value: k, label: th })), value: s.batch.inspector, placeholder: 'เลือกผู้ตรวจ', onChange: v => s.setBatch('inspector', v), sfx: this.sfx })),
         };
         body.addEventListener('input', e => {
           if (e.target.id !== 'f-batch') return;
-          const t = e.target, d = t.value.replace(/[^0-9]/g, '');   // batch numbers run in sequence: digits only
+          const t = e.target, d = t.value.replace(/[^0-9]/g, '').slice(0, 3);   // batch numbers run in sequence: 3 digits only
           if (d !== t.value) t.value = d;
           s.setBatch('batchNo', d); this.renderBatchHint(body);
         });
@@ -2800,9 +2833,18 @@ class App {
     c.bg.remove(); c.pop.remove(); c.btn.setAttribute('aria-expanded', 'false');
   }
   addOption(body, list) {
-    const inp = $(`#f-${list}-new`, body), v = inp.value.trim(); if (!v) { inp.focus(); return; }
-    this.store.addList(list, v); this.store.setBatch(list, v);
-    const ps = this.houseSel && this.houseSel[list]; if (ps) ps.setOptions(this.store.lists[list].map(o => ({ value: o, label: o })), v);
+    const inp = $(`#f-${list}-new`, body); let v = inp.value.trim(); if (!v) { inp.focus(); return; }
+    const s = this.store, sel = this.houseSel;
+    if (list === 'farm') {
+      const has = s.lists.farm.find(f => farmKey(f) === farmKey(v)); if (has) v = has;   // same farm typed another way
+      const b = bizOfFarm(v);
+      if (b) { if (s.batch.business !== b) s.setBatch('business', b); }
+      else if (s.batch.business) { const m = Persist.get('farmBiz', {}) || {}; m[farmKey(v)] = s.batch.business; Persist.set('farmBiz', m); }
+    }
+    s.addList(list, v); s.setBatch(list, v);
+    if (list === 'business' && s.batch.farm && bizOfFarm(s.batch.farm) && bizOfFarm(s.batch.farm) !== v) s.setBatch('farm', '');
+    if (sel) { sel.business.setOptions(s.lists.business.map(o => ({ value: o, label: o })), s.batch.business); sel.farm.setOptions(this.farmOptions(), s.batch.farm); }
+    this.renderBatchHint(body);
     inp.value = ''; $(`[data-row="${list}"]`, body).hidden = true; this.sfx.check(); Toast.show(`เพิ่ม <b>${esc(v)}</b> แล้ว`, 'ok');
   }
   openSection(key, from) {
@@ -2818,7 +2860,7 @@ class App {
               <div class="addrow" data-row="province" hidden><input id="f-province-new" placeholder="ชื่อจังหวัด" autocomplete="off"><button type="button" class="btn" data-ok="province">เพิ่ม</button></div></div>
             <div class="field"><label for="v-time">เวลาตรวจ</label><input id="v-time" type="time" value="${esc(v.time)}"></div></div><p class="plate-alert" id="plate-alert" role="alert" hidden></p></fieldset>`;
         // crate colour is fixed to red: no picker
-        html += `<div class="never"><span class="lbl">ไม่ควรพบ</span>${FINDINGS.map(f => `<span>${f[2]}</span>`).join('')}</div>
+        html += `<div class="never"><span class="lbl">ไม่ควรพบ</span>${FINDINGS.filter(f => f[0] !== 'other').map(f => `<span>${f[2]}</span>`).join('')}</div>
           <div class="chk-head"><span class="lbl">จุดตรวจ</span><button type="button" class="btn small" data-all>สะอาดทุกจุด</button></div>
           <div class="chk" id="chk-${key}"></div>
           <div class="field"><span class="lbl">รูปถ่าย<span class="req-star">*</span><span class="th">อย่างน้อย 1 รูป</span></span><div class="photos" id="ph-${key}"></div><p class="warn" id="warn-${key}" hidden>${ICON_BANG(2)}<span></span></p></div>
@@ -2847,6 +2889,7 @@ class App {
           if (t.id === 'v-plate') { const up = t.value.toUpperCase(); if (up !== t.value) t.value = up; s.setVehicle('plate', up); this.renderPlateAlert(true); }
           if (t.id === 'v-time') s.setVehicle('time', t.value);
           if (t.id === 'note-' + key) s.setNote(key, t.value);
+          if (t.hasAttribute('data-other')) s.setOther(key, t.closest('.row').dataset.item, t.value);
         });
         body.addEventListener('click', e => {
           const seg = e.target.closest('.seg button'); if (seg) { s.setItem(key, seg.closest('.row').dataset.item, seg.dataset.v); seg.dataset.v === 'dirty' ? this.sfx.error() : this.sfx.tick(); return; }
@@ -2878,7 +2921,7 @@ class App {
       const it = sec.items[id] || {}, stt = it.status || '';
       return `<div class="row ${stt}" data-item="${id}"><div style="min-width:0"><b>${th}</b></div>
         <div class="seg" role="group" aria-label="${th}"><button type="button" data-v="clean" aria-pressed="${stt === 'clean'}">สะอาด</button><button type="button" data-v="dirty" aria-pressed="${stt === 'dirty'}">สกปรก</button></div>
-        ${stt === 'dirty' ? `<div class="finds"><span class="lbl">สิ่งที่พบ</span>${FINDINGS.map(([f, fen, fth]) => `<button type="button" class="chip" data-f="${f}" aria-pressed="${(it.findings || []).includes(f)}">${fth}</button>`).join('')}</div>` : ''}</div>`;
+        ${stt === 'dirty' ? `<div class="finds"><span class="lbl">สิ่งที่พบ</span>${FINDINGS.map(([f, fen, fth]) => `<button type="button" class="chip" data-f="${f}" aria-pressed="${(it.findings || []).includes(f)}">${fth}</button>`).join('')}${(it.findings || []).includes('other') ? `<input class="find-other" data-other maxlength="60" value="${esc(it.other || '')}" placeholder="ระบุ เช่น ก้อนดินใหญ่" aria-label="สิ่งที่พบอื่นๆ · ${th}" autocomplete="off">` : ''}</div>` : ''}</div>`;
     }).join('');
     const photos = s.photosOf(key);
     $('#ph-' + key, w.el).innerHTML = photos.map((p, i) => `<figure class="ph"><img src="${p}" alt="รูปตรวจ ${i + 1}"><button type="button" data-rm="${i}" aria-label="ลบรูป ${i + 1}">×</button></figure>`).join('') +
@@ -3323,8 +3366,8 @@ class App {
     this.refreshOpenSections();
   }
   refreshOpenSections() {
-    // re-render checklists only when their data changed
-    const sig = JSON.stringify(this.store.vehicle.sections) + Object.values(this.store.photos[this.store.vehicle.id] || {}).map(a => a.length).join();
+    // re-render checklists only when their data changed (not for free text: a redraw would take the cursor out of the box being typed in)
+    const sig = JSON.stringify(this.store.vehicle.sections, (k, v) => k === 'other' || k === 'note' ? undefined : v) + Object.values(this.store.photos[this.store.vehicle.id] || {}).map(a => a.length).join();
     if (sig === this._sig) return; this._sig = sig;
     for (const k in SECTIONS) this.renderSection(k);
   }
