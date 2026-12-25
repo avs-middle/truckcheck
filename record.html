@@ -258,6 +258,19 @@ legend{font:700 10px/1 var(--f-display);letter-spacing:.06em;text-transform:uppe
 
 /* calendar */
 .cal-bg{position:fixed;inset:0;z-index:60;background:rgba(13,27,76,.18)}
+.conn small b{display:inline}
+.saved-acts{display:flex;gap:8px;flex-wrap:wrap}.saved-acts .btn{flex:1 1 130px}
+.ask{position:fixed;inset:0;z-index:70;display:grid;grid-template-columns:minmax(0,1fr);place-items:center;box-sizing:border-box;padding:16px;overflow:auto;background:rgba(13,27,76,.5)}
+.ask-card{box-sizing:border-box;width:min(380px,100%);background:#fff;border-radius:20px;padding:20px;box-shadow:0 24px 60px rgba(13,27,76,.4);color:var(--ink)}
+.ask-card h2{margin:0 0 12px;font:700 20px/1.35 var(--f-thai)}
+.ask-farm{display:grid;gap:2px;padding:12px 14px;border-radius:14px;background:#eef4fc;margin-bottom:10px}
+.ask-farm small,.ask-farm span{font:500 13px/1.5 var(--f-thai);color:var(--muted)}
+.ask-farm b{font:700 18px/1.4 var(--f-thai);overflow-wrap:anywhere}
+.ask-card .note{margin:0 0 6px}
+.ask-btns{display:grid;gap:8px;margin-top:14px}
+.ask-btns .btn{width:100%;min-height:48px;font-size:16px;justify-content:center}
+@media (max-height:480px){.ask-card{width:min(600px,100%);padding:14px 18px}.ask-card h2{margin-bottom:8px}.ask-btns{grid-auto-flow:column;grid-auto-columns:1fr;margin-top:8px}.ask-btns .btn{min-height:44px;font-size:14px;padding-inline:8px}}
+.tbl-wrap tr.grp td{background:#eef4fc;font-weight:700;text-align:left}
 .cal-pop{position:fixed;z-index:61;max-width:calc(100vw - 16px)}
 .cal-pop{background:#fff;border-radius:18px;box-shadow:0 18px 40px rgba(13,27,76,.3);padding:6px}
 html .cal-pop .cal{border:0;box-shadow:none;border-radius:12px;animation:none}
@@ -855,18 +868,53 @@ class Store extends EventTarget {
     const lastActive = +Persist.get('lastActive', 0) || 0;
     this.dateRolled = false;
     if (this.batch.date !== todayISO() && Date.now() - lastActive > 8 * 36e5) { this.batch.date = todayISO(); Persist.set('batch', this.batch); this.dateRolled = true; }
+    this.askJob = !!Persist.get('askJob', false);   // new day: ask once whether it is still the same farm (kept until answered)
     if (!Array.isArray(this.lists.province)) { this.lists.province = PROVINCES.slice(); Persist.set('lists', this.lists); }   // provinces became an editable list
     this.saved = Persist.get('saved', []);
     this.photos = {}; // vehicleId -> {section: [dataURL]}, mirrored to IndexedDB so a reload keeps them
     this.recPhotos = {}; // saved record id -> {section: [dataURL]} for sending
     const draft = Persist.get('draft', null);
     this.vehicle = draft && draft.sections ? draft : this.blankVehicle();
+    // two trucks saved under one id (app closed on a finished truck, before the fix below): the later unsent one gets its own id
+    this.dupIds = []; const ids = new Set();
+    this.saved.forEach(r => { if (ids.has(r.id) && !r.sentAt) { const old = r.id; r.id = uid(); this.dupIds.push([old, r.id]); } ids.add(r.id); });
+    if (this.dupIds.length) Persist.set('saved', this.saved);
     this.editing = Persist.get('edit', null);   // { id, stash: { vehicle, awaitingNext } } while a saved truck is being edited
     if (this.editing && !this.saved.some(r => r.id === this.editing.id)) { this.editing = null; Persist.set('edit', null); }
     if (mergePoints(this.vehicle)) Persist.set('draft', this.vehicle);
     if (this.editing && this.editing.stash && mergePoints(this.editing.stash.vehicle)) Persist.set('edit', this.editing);
     if (this.saved.filter(mergePoints).length) Persist.set('saved', this.saved);
+    // the app was closed on a truck that is already saved: start a fresh one, never the same truck (and id) again
+    if (!this.editing && this.saved.some(r => r.id === this.vehicle.id)) { this.vehicle = this.blankVehicle(); Persist.set('draft', this.vehicle); }
+    if (this.dateRolled) this.newDay();
     this._t = 0;
+  }
+  /* a truck being filled in: anything typed, ticked or photographed */
+  hasDraft() {
+    const v = this.vehicle; if (this.saved.some(r => r.id === v.id)) return false;
+    return !!(String(v.plate || '').trim() || String(v.province || '').trim() || Object.values(v.sections).some(x => x.note || Object.values(x.items || {}).some(i => i && i.status))
+      || Object.values(this.photos[v.id] || {}).some(a => a.length));
+  }
+  newDay() {
+    if (!this.hasDraft() && !this.editing) this.vehicle.time = nowHM();
+    if (this.batch.farm && (this.batch.batchNo || this.saved.length || this.hasDraft())) { this.askJob = true; Persist.set('askJob', true); }
+  }
+  answerJob() { this.askJob = false; Persist.set('askJob', false); }
+  /* trucks of one farm + batch on this phone; truck numbers count within it */
+  runOf(farm, batchNo) { const k = farmKey(farm || ''), b = String(batchNo || '').trim(); return k ? this.saved.filter(r => farmKey(r.farm) === k && String(r.batchNo || '').trim() === b) : []; }
+  run() { return this.runOf(this.batch.farm, this.batch.batchNo); }
+  nextNo() { return this.run().reduce((m, r) => Math.max(m, +r.vehicleNo || 0), 0) + 1; }
+  /* another farm: the batch number of a farm that already has trucks does not follow along */
+  setFarm(v) {
+    const had = farmKey(v || '') !== farmKey(this.batch.farm || '') && this.run().length > 0;
+    if (had) this.setBatch('batchNo', '');
+    this.setBatch('farm', v); return had;
+  }
+  /* start another farm: business, farm and batch are cleared; inspector, saved trucks and lists stay */
+  newJob(dropTruck) {
+    Object.assign(this.batch, { business: '', farm: '', batchNo: '', date: todayISO() });
+    if (dropTruck || !this.hasDraft()) { PhotoDB.del('v:' + this.vehicle.id); delete this.photos[this.vehicle.id]; this.vehicle = this.blankVehicle(); }
+    this.answerJob(); Persist.set('batch', this.batch); Persist.set('draft', this.vehicle); this.emit('all');
   }
   get editingId() { return this.editing ? this.editing.id : null; }
   /* load a saved (not yet sent) truck back into the editor; the truck in progress is parked and comes back afterwards */
@@ -919,7 +967,7 @@ class Store extends EventTarget {
   rollDate() {   // app resumed after a long break on a later day
     const last = +Persist.get('lastActive', 0) || 0;
     if (this.batch.date === todayISO() || Date.now() - last < 8 * 36e5) return false;
-    this.setBatch('date', todayISO()); return true;
+    this.newDay(); this.setBatch('date', todayISO()); return true;
   }
   persistSoon() {
     clearTimeout(this._t);
@@ -952,6 +1000,7 @@ class Store extends EventTarget {
   removePhoto(sec, i) { this.photosOf(sec).splice(i, 1); this.savePhotos(); this.emit(sec); }
   savePhotos() { const id = this.vehicle.id; PhotoDB.put('v:' + id, this.photos[id] || {}); }
   async restorePhotos() {
+    for (const [a, b] of this.dupIds.splice(0)) { const p = await PhotoDB.get('r:' + a); if (p) await PhotoDB.put('r:' + b, p); }
     const v = await PhotoDB.get('v:' + this.vehicle.id);
     const cur = this.photos[this.vehicle.id];
     if (v && (!cur || !Object.values(cur).some(a => a.length))) this.photos[this.vehicle.id] = v;
@@ -984,7 +1033,7 @@ class Store extends EventTarget {
   commit() {
     const v = this.vehicle, b = this.batch;
     const rec = {
-      id: v.id, vehicleNo: this.saved.length + 1, savedAt: new Date().toISOString(),
+      id: v.id, vehicleNo: this.nextNo(), savedAt: new Date().toISOString(),
       business: b.business, farm: b.farm, batchNo: b.batchNo, inspector: b.inspector, date: b.date,
       plate: v.plate.trim(), province: v.province.trim(), company: v.company.trim(), time: v.time, crate: v.crate,
       sections: {},
@@ -1011,7 +1060,8 @@ class Store extends EventTarget {
     this.emit('all');
   }
   deleteSaved(id) {
-    this.saved = this.saved.filter(r => r.id !== id); this.saved.forEach((r, i) => { r.vehicleNo = i + 1; });
+    const gone = this.saved.find(r => r.id === id); this.saved = this.saved.filter(r => r.id !== id);
+    if (gone) this.runOf(gone.farm, gone.batchNo).forEach((r, i) => { r.vehicleNo = i + 1; });
     delete this.recPhotos[id]; PhotoDB.del('r:' + id); Persist.set('saved', this.saved); this.emit('log');
   }
   removeListItem(list, v) {
@@ -1022,8 +1072,8 @@ class Store extends EventTarget {
   clearVehicle() { PhotoDB.del('v:' + this.vehicle.id); delete this.photos[this.vehicle.id]; this.vehicle = this.blankVehicle(); this.emit('all'); }
   clearAll() {
     this.lists = Store.defaultLists(); this.batch = Store.defaultBatch(); this.saved = []; this.photos = {}; this.recPhotos = {}; this.vehicle = this.blankVehicle();
-    PhotoDB.clear();
-    ['lists', 'batch', 'saved', 'outbox', 'draft', 'spcfg', 'farmBiz'].forEach(k => { try { localStorage.removeItem('ptvi:' + k); } catch (e) { /* storage unavailable */ } });
+    this.askJob = false; PhotoDB.clear();
+    ['lists', 'batch', 'saved', 'outbox', 'draft', 'spcfg', 'farmBiz', 'askJob'].forEach(k => { try { localStorage.removeItem('ptvi:' + k); } catch (e) { /* storage unavailable */ } });
     this.emit('all');
   }
   resetBatch() { this.saved.forEach(r => PhotoDB.del('r:' + r.id)); this.saved = []; this.recPhotos = {}; Persist.set('saved', []); this.emit('all'); }
@@ -2504,7 +2554,8 @@ class App {
     await this.wipe.reveal('#0d1b4c', 1.05);
     setTimeout(() => { this.rig.omega = 3.6; }, REDUCED ? 0 : 2600);
     this.started = true;
-    if (!this.store.house().complete) setTimeout(() => Toast.show('เริ่มที่ข้อมูลฟาร์ม: แตะ <b>ฟาร์ม</b> เพื่อกรอกข้อมูลรุ่น'), 900);
+    if (this.store.askJob) this.maybeAskJob();
+    else if (!this.store.house().complete) setTimeout(() => Toast.show('เริ่มที่ข้อมูลฟาร์ม: แตะ <b>ฟาร์ม</b> เพื่อกรอกข้อมูลรุ่น'), 900);
   }
   /* ---------- scene sync ---------- */
   syncScene() {
@@ -2552,9 +2603,9 @@ class App {
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) return;
       this.clock = performance.now();
-      if (this.store.rollDate()) { Toast.show(`วันที่ตรวจเป็นวันนี้แล้ว · <b>${esc(fmtDate(todayISO()))}</b>`, 'ok'); const t = $('#f-date-t'); if (t) t.textContent = fmtDate(todayISO()); }
+      if (this.store.rollDate()) { if (!this.store.askJob) Toast.show(`วันที่ตรวจเป็นวันนี้แล้ว · <b>${esc(fmtDate(todayISO()))}</b>`, 'ok'); this.maybeAskJob(); const t = $('#f-date-t'); if (t) t.textContent = fmtDate(todayISO()); }
     });
-    if (this.store.dateRolled) setTimeout(() => Toast.show(`วันที่ตรวจเป็นวันนี้แล้ว · <b>${esc(fmtDate(todayISO()))}</b>`, 'ok'), 1200);
+    if (this.store.dateRolled && !this.store.askJob) setTimeout(() => Toast.show(`วันที่ตรวจเป็นวันนี้แล้ว · <b>${esc(fmtDate(todayISO()))}</b>`, 'ok'), 1200);
     addEventListener('pagehide', () => { try { disposeObject(this.stage.scene); this.stage.renderer.dispose(); } catch (e) { /* page closing */ } });
   }
   onStore(scope) {
@@ -2574,11 +2625,12 @@ class App {
     const s = this.store, v = s.vehicle;
     $$('#vstrip .cell').forEach(c => { const f = c.dataset.f, val = String(v[f] || '').trim(), b = c.querySelector('b'); c.classList.toggle('req', !val); b.textContent = val || 'ต้องกรอก'; b.dataset.ph = c.dataset.ph; });
     const editRec = s.editing ? s.saved.find(r => r.id === s.editingId) : null;
-    $('#vno').textContent = pad2(editRec ? editRec.vehicleNo : s.saved.length + 1);
+    $('#vno').textContent = pad2(editRec ? editRec.vehicleNo : s.nextNo());
     const al = Alerts.lookup(s, v.plate, v.id), pc = $('#vstrip .cell[data-f="plate"]'); if (pc) pc.classList.toggle('alert', !!al);
     const eb = $('#editbar'); eb.hidden = !editRec; $('#app').classList.toggle('editing', !!editRec); if (editRec) { $('#edit-no').textContent = pad2(editRec.vehicleNo); $('#edit-plate').textContent = v.plate || editRec.plate; }
     $('#finish').textContent = editRec ? 'บันทึก ✓' : (this.awaitingNext ? 'คันต่อไป ▶' : 'คันต่อไป ▶');
-    $('#sopdots').innerHTML = Array.from({ length: SOP_MIN }, (_, i) => `<i class="${i < s.saved.length ? 'on' : ''}"></i>`).join('');
+    const runN = s.run().length;
+    $('#sopdots').innerHTML = Array.from({ length: SOP_MIN }, (_, i) => `<i class="${i < runN ? 'on' : ''}"></i>`).join('');
     $('#brand-sub').textContent = [s.batch.farm, s.batch.batchNo && ('รุ่น ' + s.batch.batchNo)].filter(Boolean).join(' · ') || 'ตรวจรถจับไก่';
     const h = s.house();
     this.callouts.status('house', h.complete ? ICON_CHECK(1) + 'ครบ' : `${h.done}/5`, h.complete ? ['done'] : ['need']);
@@ -2749,7 +2801,10 @@ class App {
     const s = this.store;
     this.wm.open('house', {
       title: 'ข้อมูลฟาร์ม', from: from || this.callouts.rectOf('house'),
-      build: (body) => {
+      build: (body, el) => {
+        const foot = document.createElement('div'); foot.className = 'win-foot';
+        foot.innerHTML = '<span class="foot-msg">ย้ายไปตรวจฟาร์มอื่น?</span><span class="grow"></span><button type="button" class="btn small" data-newfarm>เริ่มฟาร์มใหม่</button>'; el.appendChild(foot);
+        foot.querySelector('[data-newfarm]').addEventListener('click', () => this.startNewFarm());
         body.innerHTML = `
           <div class="field"><label for="f-business"><span class="n">1</span>กิจการ</label>
             <div class="combo"><span data-dd="business"></span><button type="button" class="btn sq" data-add="business" aria-label="เพิ่มกิจการ">+</button></div>
@@ -2771,12 +2826,12 @@ class App {
           business: mount('business', new PixelSelect({ id: 'f-business', options: listOpts('business'), value: s.batch.business, placeholder: 'เลือกกิจการ', addLabel: '+ เพิ่มกิจการ', onAdd: () => showAdd('business'), onChange: v => {
             s.setBatch('business', v);
             const fb = bizOfFarm(s.batch.farm), drop = !!s.batch.farm && !!fb && fb !== v;   // only this business's farms stay in the list
-            if (drop) s.setBatch('farm', '');
+            if (drop && s.setFarm('')) $('#f-batch', body).value = '';
             this.houseSel.farm.setOptions(listOpts('farm'), s.batch.farm); this.renderBatchHint(body);
             if (drop) Toast.show(`เลือกฟาร์มของ <b>${esc(v)}</b>`);
           }, sfx: this.sfx })),
           farm: mount('farm', new PixelSelect({ id: 'f-farm', options: listOpts('farm'), value: s.batch.farm, placeholder: 'เลือกฟาร์ม', addLabel: '+ เพิ่มฟาร์ม', onAdd: () => showAdd('farm'), onChange: v => {
-            s.setBatch('farm', v);
+            if (s.setFarm(v)) $('#f-batch', body).value = '';
             const b = bizOfFarm(v);   // the farm decides the business (dashboard PINs follow it)
             if (b && s.batch.business !== b) { if (!s.lists.business.includes(b)) s.addList('business', b); s.setBatch('business', b); this.houseSel.business.setOptions(listOpts('business'), b); this.houseSel.farm.setOptions(listOpts('farm'), v); Toast.show(`กิจการเป็น <b>${esc(b)}</b> ตามฟาร์ม`, 'ok'); }
             this.renderBatchHint(body);
@@ -2841,8 +2896,8 @@ class App {
       if (b) { if (s.batch.business !== b) s.setBatch('business', b); }
       else if (s.batch.business) { const m = Persist.get('farmBiz', {}) || {}; m[farmKey(v)] = s.batch.business; Persist.set('farmBiz', m); }
     }
-    s.addList(list, v); s.setBatch(list, v);
-    if (list === 'business' && s.batch.farm && bizOfFarm(s.batch.farm) && bizOfFarm(s.batch.farm) !== v) s.setBatch('farm', '');
+    s.addList(list, v); if (list === 'farm') { if (s.setFarm(v)) $('#f-batch', body).value = ''; } else s.setBatch(list, v);
+    if (list === 'business' && s.batch.farm && bizOfFarm(s.batch.farm) && bizOfFarm(s.batch.farm) !== v && s.setFarm('')) $('#f-batch', body).value = '';
     if (sel) { sel.business.setOptions(s.lists.business.map(o => ({ value: o, label: o })), s.batch.business); sel.farm.setOptions(this.farmOptions(), s.batch.farm); }
     this.renderBatchHint(body);
     inp.value = ''; $(`[data-row="${list}"]`, body).hidden = true; this.sfx.check(); Toast.show(`เพิ่ม <b>${esc(v)}</b> แล้ว`, 'ok');
@@ -2983,13 +3038,13 @@ class App {
     this.awaitingNext = res.awaitingNext; this.prevDone = {}; this._sig = null;
     this.wm.closeAll(); this.syncScene(); this.refreshHUD(true); this.sfx.check();
     Toast.show(`บันทึกการแก้ไขคันที่ <b>${pad2(res.rec.vehicleNo)}</b> · ${esc(res.rec.plate)} แล้ว`, 'ok');
-    setTimeout(() => this.openLog(), REDUCED ? 0 : 300);
+    setTimeout(() => { this.openLog(); this.maybeAskJob(); }, REDUCED ? 0 : 300);
   }
   cancelEdit() {
     const stash = this.store.cancelEdit(); if (!stash) return;
     this.awaitingNext = !!stash.awaitingNext; this.prevDone = {}; this._sig = null;
     this.wm.closeAll(); this.syncScene(); this.refreshHUD(true); this.sfx.close();
-    Toast.show('ยกเลิกการแก้ไขแล้ว ข้อมูลเดิมไม่เปลี่ยน');
+    Toast.show('ยกเลิกการแก้ไขแล้ว ข้อมูลเดิมไม่เปลี่ยน'); this.maybeAskJob();
   }
   async nextVehicle() {
     if (this.busy) return; this.busy = true; this.awaitingNext = false; $('#finish').textContent = 'คันต่อไป ▶';
@@ -3000,11 +3055,57 @@ class App {
     await this.tweens.to({ dur: REDUCED ? .5 : 3.9, ease: Ease.outQuint, update: e => { this.truck.root.position.x = -60 + e * 60; } });
     this.following = false; this.truck.cabSpring.kick(3.2); this.truck.cargoSpring.kick(1.4);
     this.rig.set(POSES.home); $('#callouts').classList.remove('hide'); this.busy = false;
-    Toast.show(`รถคันที่ <b>${pad2(this.store.saved.length + 1)}</b> มาถึงจุดตรวจแล้ว กรอกทะเบียนได้เลย`);
+    Toast.show(`รถคันที่ <b>${pad2(this.store.nextNo())}</b> มาถึงจุดตรวจแล้ว กรอกทะเบียนได้เลย`);
     setTimeout(() => this.open('body'), REDUCED ? 0 : 700);
   }
+  /* ---------- which farm today? ---------- */
+  ask({ title, html, buttons, onCancel }) {
+    this.closeAsk();
+    const el = document.createElement('div'), back = document.activeElement; el.className = 'ask';
+    el.innerHTML = `<div class="ask-card" role="dialog" aria-modal="true" aria-labelledby="ask-t"><h2 id="ask-t">${esc(title)}</h2>${html}<div class="ask-btns">${buttons.map((b, i) => `<button type="button" class="btn ${b.cls || ''}" data-i="${i}">${esc(b.label)}</button>`).join('')}</div></div>`;
+    document.body.appendChild(el); this._ask = { el, back };
+    el.addEventListener('click', e => { const b = e.target.closest('[data-i]'); if (!b) return; this.sfx.ensure(); this.sfx.blip(); this.closeAsk(); buttons[+b.dataset.i].go(); });
+    el.addEventListener('keydown', e => {
+      e.stopPropagation();
+      if (e.key === 'Escape' && onCancel) { this.closeAsk(); onCancel(); }
+      if (e.key === 'Tab') { const f = $$('button', el), a = f[0], z = f[f.length - 1]; if (e.shiftKey && document.activeElement === a) { e.preventDefault(); z.focus(); } else if (!e.shiftKey && document.activeElement === z) { e.preventDefault(); a.focus(); } }
+    });
+    el.querySelector('button').focus({ preventScroll: true });
+  }
+  closeAsk() { const a = this._ask; if (!a) return; this._ask = null; a.el.remove(); if (a.back && a.back.isConnected && a.back.focus) a.back.focus({ preventScroll: true }); }
+  /* first use on a new day: same farm or another one? asked again next time if the app is closed unanswered */
+  maybeAskJob() {
+    const s = this.store; if (!s.askJob || s.editing || this._ask) return;   // an edit in progress is finished first
+    if (this.busy || !this.started) { clearTimeout(this._askT); this._askT = setTimeout(() => this.maybeAskJob(), 600); return; }
+    const b = s.batch, run = s.run(), last = run.length ? run[run.length - 1].date : '', unsent = s.saved.filter(r => !r.sentAt).length, notes = [];
+    if (s.hasDraft()) notes.push(`มีรถกรอกค้างอยู่ 1 คัน${s.vehicle.plate ? ` (<b>${esc(s.vehicle.plate)}</b>)` : ''}`);
+    if (unsent) notes.push(`มีรถที่ยังไม่ได้ส่งผล <b>${unsent} คัน</b> ข้อมูลยังอยู่ ส่งได้ตามปกติ`);
+    this.ask({
+      title: 'วันนี้ตรวจฟาร์มไหน?',
+      html: `<div class="ask-farm"><small>ข้อมูลที่ค้างอยู่จากครั้งก่อน</small><b>${esc(b.farm)}${b.batchNo ? ` · รุ่น ${esc(b.batchNo)}` : ''}</b><span>${[esc(b.business), last && `ตรวจล่าสุด ${esc(fmtDate(last))}`].filter(Boolean).join(' · ')}</span></div>${notes.map(n => `<p class="note">${n}</p>`).join('')}`,
+      buttons: [
+        { label: 'เริ่มฟาร์มใหม่', cls: 'primary', go: () => this.startNewFarm(() => this.maybeAskJob()) },
+        { label: `ตรวจฟาร์มเดิมต่อ`, go: () => { s.answerJob(); Toast.show(`ตรวจต่อที่ <b>${esc(b.farm)}</b> · วันที่ ${esc(fmtDate(b.date))}`, 'ok'); if (!s.house().complete) this.open('house'); } },
+      ],
+    });
+  }
+  startNewFarm(onCancel) {
+    const s = this.store; if (this.busy) return;
+    if (s.editing) { Toast.show('กำลังแก้ไขรถอยู่ บันทึกหรือยกเลิกการแก้ไขก่อน', 'bad'); return; }
+    const go = drop => {
+      s.newJob(drop); this.prevDone = {}; this._sig = null; this.wm.closeAll(); this.resetTruckStage(); this.syncScene(); this.refreshHUD(true); this.rig.set(POSES.home);
+      Toast.show('เริ่มฟาร์มใหม่ เลือกกิจการและฟาร์มได้เลย', 'ok'); setTimeout(() => this.open('house'), REDUCED ? 0 : 350);
+    };
+    if (!s.hasDraft()) return go(true);
+    const back = onCancel || (() => {});
+    this.ask({
+      title: 'มีรถกรอกค้างอยู่ 1 คัน', onCancel: back,
+      html: `<div class="ask-farm"><small>ยังไม่ได้บันทึก</small><b>${s.vehicle.plate ? esc(s.vehicle.plate) : 'ยังไม่ใส่ทะเบียน'}</b>${s.vehicle.province ? `<span>${esc(s.vehicle.province)}</span>` : ''}</div><p class="note">ถ้ารถคันนี้เป็นของฟาร์มใหม่ ให้เก็บไว้ ถ้าเป็นของเก่า ให้ล้างออก</p>`,
+      buttons: [{ label: 'เก็บไว้ ใช้กับฟาร์มใหม่', cls: 'primary', go: () => go(false) }, { label: 'ล้างรถคันนี้', cls: 'ghost-danger', go: () => go(true) }, { label: 'ย้อนกลับ', go: back }],
+    });
+  }
   openSaved(rec) {
-    const n = this.store.saved.length;
+    const n = this.store.runOf(rec.farm, rec.batchNo).length;
     this.wm.open('saved', {
       title: 'บันทึกรถคันนี้แล้ว',
       build: (body, el) => {
@@ -3014,8 +3115,8 @@ class App {
           <div class="field"><span class="lbl">ความคืบหน้าตาม SOP<span class="th">อย่างน้อย ${SOP_MIN} คัน/รุ่น</span></span><div class="meter5">${Array.from({ length: SOP_MIN }, (_, i) => `<i class="${i < n ? 'on' : ''}"></i>`).join('')}</div>
           <p class="note">${n >= SOP_MIN ? `ตรวจแล้ว ${n} คัน ครบขั้นต่ำตาม SOP` : `ตรวจแล้ว ${n} จาก ${SOP_MIN} คันของรุ่นนี้`}</p></div>
           <div class="conn" data-sendstate="${esc(rec.id)}"></div>
-          <button type="button" class="btn small saved-edit" data-edit-id="${esc(rec.id)}">✎ แก้ไขคันนี้</button>`;
-        body.addEventListener('click', e => { const ed = e.target.closest('[data-edit-id]'); if (ed) this.editRecord(ed.dataset.editId); });
+          <div class="saved-acts"><button type="button" class="btn small saved-edit" data-edit-id="${esc(rec.id)}">✎ แก้ไขคันนี้</button><button type="button" class="btn small saved-edit" data-newfarm>เริ่มฟาร์มใหม่</button></div>`;
+        body.addEventListener('click', e => { if (e.target.closest('[data-newfarm]')) return this.startNewFarm(); const ed = e.target.closest('[data-edit-id]'); if (ed) this.editRecord(ed.dataset.editId); });
         const foot = document.createElement('div'); foot.className = 'win-foot';
         foot.innerHTML = `<button type="button" class="btn" data-log>บันทึกรุ่นนี้</button><span class="grow"></span><button type="button" class="btn go" data-send-all>ส่งผลทั้งหมด ✉</button><button type="button" class="btn primary" data-next>คันต่อไป ▶</button>`; el.appendChild(foot);
         foot.querySelector('[data-next]').addEventListener('click', () => this.nextVehicle());
@@ -3055,14 +3156,21 @@ class App {
     });
     this.renderLog();
   }
+  /* saved trucks grouped by farm + batch, the current one first, then the latest */
+  groupRows(recs, cols, row) {
+    const m = new Map(), key = (f, n) => farmKey(f || '') + '|' + String(n || '').trim(), cur = key(this.store.batch.farm, this.store.batch.batchNo);
+    recs.forEach(r => { const k = key(r.farm, r.batchNo); if (!m.has(k)) m.set(k, []); m.get(k).push(r); });
+    const ks = [...m.keys()].reverse().sort((a, b) => (b === cur) - (a === cur));
+    return ks.map(k => { const g = m.get(k), r = g[0]; return (ks.length > 1 || k !== cur ? `<tr class="grp"><td colspan="${cols}">${esc(r.farm)}${r.batchNo ? ' · รุ่น ' + esc(r.batchNo) : ''} · ${g.length} คัน</td></tr>` : '') + g.map(row).join(''); }).join('');
+  }
   renderLog() {
     const w = this.wm.wins.get('log'); if (!w) return;
     setTimeout(() => this.renderSendAllButtons(), 0);
-    const s = this.store, recs = s.saved, b = s.batch, dot = r => `<span class="dot ${r}" title="${r}"></span>`;
-    w.body.innerHTML = `<div class="field"><span class="lbl">${esc(b.business)} · ${esc(b.farm)}${b.batchNo ? ' · รุ่น ' + esc(b.batchNo) : ''}</span>
-        <div class="meter5">${Array.from({ length: SOP_MIN }, (_, i) => `<i class="${i < recs.length ? 'on' : ''}"></i>`).join('')}</div>
-        <p class="note">บันทึกแล้ว ${recs.length} คัน · SOP ขั้นต่ำ ${SOP_MIN} คันต่อรุ่น</p></div>` +
-      (recs.length ? `<div class="tbl-wrap"><table><thead><tr><th>#</th><th>ทะเบียน</th><th class="wide">จังหวัด</th><th>เวลา</th><th title="ตัวรถ · โมดูล · กล่อง">รถ·โม·กล่อง</th><th class="wide">รูป</th><th>ส่งผล</th><th><span class="sr-only">แก้ไข</span></th><th><span class="sr-only">ลบ</span></th></tr></thead><tbody>${recs.map(r => `<tr data-id="${esc(r.id)}"><td>${pad2(r.vehicleNo)}</td><td><b>${esc(r.plate)}</b></td><td class="wide">${esc(r.province)}</td><td>${esc(r.time)}</td><td class="bmc">${dot(r.sections.body.result)}${dot(r.sections.module.result)}${dot(r.sections.crates.result)}</td><td class="wide">${Object.values(r.sections).reduce((a, x) => a + (x.photoCount || 0), 0)}</td><td>${this.sendCell(r)}</td><td class="ed">${this.editCell(r)}</td><td class="del"><button type="button" class="rowdel" aria-label="ลบรถ ${esc(r.plate)}">×</button></td></tr>`).join('')}</tbody></table></div>`
+    const s = this.store, recs = s.saved, b = s.batch, n = s.run().length, dot = r => `<span class="dot ${r}" title="${r}"></span>`;
+    w.body.innerHTML = `<div class="field"><span class="lbl">${b.farm ? `${b.business ? esc(b.business) + ' · ' : ''}${esc(b.farm)}${b.batchNo ? ' · รุ่น ' + esc(b.batchNo) : ''}` : 'ยังไม่ได้เลือกฟาร์ม'}</span>
+        <div class="meter5">${Array.from({ length: SOP_MIN }, (_, i) => `<i class="${i < n ? 'on' : ''}"></i>`).join('')}</div>
+        <p class="note">บันทึกแล้ว ${n} คัน · SOP ขั้นต่ำ ${SOP_MIN} คันต่อรุ่น</p></div>` +
+      (recs.length ? `<div class="tbl-wrap"><table><thead><tr><th>#</th><th>ทะเบียน</th><th class="wide">จังหวัด</th><th>เวลา</th><th title="ตัวรถ · โมดูล · กล่อง">รถ·โม·กล่อง</th><th class="wide">รูป</th><th>ส่งผล</th><th><span class="sr-only">แก้ไข</span></th><th><span class="sr-only">ลบ</span></th></tr></thead><tbody>${this.groupRows(recs, 9, r => `<tr data-id="${esc(r.id)}"><td>${pad2(r.vehicleNo)}</td><td><b>${esc(r.plate)}</b></td><td class="wide">${esc(r.province)}</td><td>${esc(r.time)}</td><td class="bmc">${dot(r.sections.body.result)}${dot(r.sections.module.result)}${dot(r.sections.crates.result)}</td><td class="wide">${Object.values(r.sections).reduce((a, x) => a + (x.photoCount || 0), 0)}</td><td>${this.sendCell(r)}</td><td class="ed">${this.editCell(r)}</td><td class="del"><button type="button" class="rowdel" aria-label="ลบรถ ${esc(r.plate)}">×</button></td></tr>`)}</tbody></table></div>`
         : `<div class="empty">ยังไม่มีรถที่บันทึก ตรวจรถที่จุดตรวจ แล้วกด <b>คันต่อไป</b></div>`) +
       `<p class="note">กด × สองครั้งเพื่อลบรถคันนั้น</p><p class="note">ไฟล์ Excel มี 2 ชีตสำหรับ Power BI: <b>Inspections</b> (หนึ่งแถวต่อหนึ่งคัน) และ <b>CheckPoints</b> (หนึ่งแถวต่อหนึ่งจุดตรวจ) เชื่อมกันด้วย InspectionID</p>`;
     this.wireLogDeletes(w);
@@ -3151,7 +3259,7 @@ class App {
     this.renderSendConn();
     const recs = this.store.saved, dot = r => `<span class="dot ${r}" title="${r}"></span>`;
     $('#send-list', w.body).innerHTML = recs.length
-      ? `<div class="tbl-wrap"><table><thead><tr><th>#</th><th>ทะเบียน</th><th title="ตัวรถ · โมดูล · กล่อง">รถ·โม·กล่อง</th><th>ผล</th><th class="wide">รูป</th><th>สถานะ</th><th></th><th></th></tr></thead><tbody>${recs.map(r => `<tr><td>${pad2(r.vehicleNo)}</td><td><b>${esc(r.plate)}</b></td><td class="bmc">${dot(r.sections.body.result)}${dot(r.sections.module.result)}${dot(r.sections.crates.result)}</td><td>${Mail.res(r.overall)}</td><td class="wide">${Object.values(r.sections).reduce((a, x) => a + (x.photoCount || 0), 0)}</td><td>${r.sentAt ? `<span class="pill ok">ส่งแล้ว ${esc(fmtStamp(r.sentAt))}</span>` : (r.queued ? '<span class="pill q">รอสัญญาณ</span>' : '<span class="pill q">ยังไม่ส่ง</span>')}</td><td>${this.sendCell(r)}</td><td class="ed">${this.editCell(r)}</td></tr>`).join('')}</tbody></table></div>`
+      ? `<div class="tbl-wrap"><table><thead><tr><th>#</th><th>ทะเบียน</th><th title="ตัวรถ · โมดูล · กล่อง">รถ·โม·กล่อง</th><th>ผล</th><th class="wide">รูป</th><th>สถานะ</th><th></th><th></th></tr></thead><tbody>${this.groupRows(recs, 8, r => `<tr><td>${pad2(r.vehicleNo)}</td><td><b>${esc(r.plate)}</b></td><td class="bmc">${dot(r.sections.body.result)}${dot(r.sections.module.result)}${dot(r.sections.crates.result)}</td><td>${Mail.res(r.overall)}</td><td class="wide">${Object.values(r.sections).reduce((a, x) => a + (x.photoCount || 0), 0)}</td><td>${r.sentAt ? `<span class="pill ok">ส่งแล้ว ${esc(fmtStamp(r.sentAt))}</span>` : (r.queued ? '<span class="pill q">รอสัญญาณ</span>' : '<span class="pill q">ยังไม่ส่ง</span>')}</td><td>${this.sendCell(r)}</td><td class="ed">${this.editCell(r)}</td></tr>`)}</tbody></table></div>`
       : '<div class="empty">ยังไม่มีรถที่บันทึก ตรวจและกดคันต่อไปก่อน แล้วค่อยส่งที่นี่</div>';
     const last = recs[recs.length - 1], pre = $('#send-prev', w.body);
     if (!last) { pre.textContent = '// จบรถอย่างน้อย 1 คันเพื่อดูตัวอย่างอีเมล'; return; }
